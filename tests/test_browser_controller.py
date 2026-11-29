@@ -243,6 +243,8 @@ class BrowserControllerTests(unittest.TestCase):
             self.assertTrue(controller.page_reachable("http://example.test/tv"))
         with patch.object(controller, "urlopen", side_effect=controller.HTTPError("http://example.test/tv", 401, "Unauthorized", {}, None)):
             self.assertTrue(controller.page_reachable("http://example.test/tv"))
+        with patch.object(controller, "urlopen", side_effect=controller.HTTPError("http://example.test/tv", 503, "Unavailable", {}, None)):
+            self.assertFalse(controller.page_reachable("http://example.test/tv"))
         with patch.object(controller, "urlopen", side_effect=controller.URLError("offline")):
             self.assertFalse(controller.page_reachable("http://example.test/tv"))
 

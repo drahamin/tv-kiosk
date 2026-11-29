@@ -184,7 +184,13 @@ if [ "$KIOSK_HARDWARE_PROFILE" = zero ] && ! command -v cog >/dev/null 2>&1; the
 elif [ "$KIOSK_HARDWARE_PROFILE" != zero ] && ! command -v chromium >/dev/null 2>&1; then
   BROWSER_PACKAGE=chromium
 fi
-if [ "${KIOSK_VARIANT:-auto}" = mom ] && ! command -v nginx >/dev/null 2>&1; then
+BAIAMONTE_EDGE_STAGE="/home/$KIOSK_USER/.config/tv-kiosk/baiamonte-cloudflare.env"
+BAIAMONTE_EDGE_ENV=/etc/tv-kiosk/baiamonte-cloudflare.env
+if [ -s "$BAIAMONTE_EDGE_STAGE" ]; then
+  install -m 0600 -o root -g root "$BAIAMONTE_EDGE_STAGE" "$BAIAMONTE_EDGE_ENV"
+  rm -f "$BAIAMONTE_EDGE_STAGE"
+fi
+if { [ "${KIOSK_VARIANT:-auto}" = mom ] || { [ "${KIOSK_VARIANT:-auto}" = baiamonte ] && [ -s "$BAIAMONTE_EDGE_ENV" ]; }; } && ! command -v nginx >/dev/null 2>&1; then
   MOM_PACKAGE=nginx-light
 fi
 if ! command -v cec-client >/dev/null 2>&1 || ! command -v wtype >/dev/null 2>&1 || ! command -v labwc >/dev/null 2>&1 || ! command -v wlr-randr >/dev/null 2>&1 || ! command -v xdotool >/dev/null 2>&1 || ! command -v openvpn >/dev/null 2>&1 || ! dpkg-query -W -f='${Status}' network-manager-openvpn 2>/dev/null | grep -q 'install ok installed' || [ -n "$BROWSER_PACKAGE" ] || [ -n "$MOM_PACKAGE" ]; then
@@ -246,6 +252,7 @@ install -m 0755 "$APP_DIR/scripts/rahamin-kiosk-action" /usr/local/sbin/rahamin-
 install -m 0755 "$APP_DIR/scripts/rahamin-kiosk-action-request" /usr/local/sbin/rahamin-kiosk-action-request
 install -m 0755 "$APP_DIR/scripts/rahamin-kiosk-cloudconnexa" /usr/local/sbin/rahamin-kiosk-cloudconnexa
 install -m 0755 "$APP_DIR/scripts/rahamin-kiosk-mom-edge" /usr/local/sbin/rahamin-kiosk-mom-edge
+install -m 0755 "$APP_DIR/scripts/rahamin-kiosk-baiamonte-edge" /usr/local/sbin/rahamin-kiosk-baiamonte-edge
 rm -f /etc/sudoers.d/90-rahamin-kiosk-network /etc/sudoers.d/91-rahamin-kiosk-action
 
 for unit in tv-kiosk-web.service tv-kiosk-update.service tv-kiosk-update.timer tv-kiosk-action.service tv-kiosk-action.path tv-kiosk-network.service tv-kiosk-network.path tv-kiosk-cloudconnexa.service; do
@@ -257,6 +264,26 @@ if [ "${KIOSK_VARIANT:-auto}" = mom ]; then
   systemctl disable --now tv-kiosk-cloudconnexa.service >/dev/null 2>&1 || true
   rm -f /etc/tv-kiosk/cloudconnexa-baiamonte-dashboard.ovpn
   /usr/local/sbin/rahamin-kiosk-mom-edge
+elif [ "${KIOSK_VARIANT:-auto}" = baiamonte ] && [ -s "$BAIAMONTE_EDGE_ENV" ]; then
+  systemctl disable --now tv-kiosk-cloudconnexa.service >/dev/null 2>&1 || true
+  /usr/local/sbin/rahamin-kiosk-baiamonte-edge
+  if [ -f "$KIOSK_CONFIG" ]; then
+    python3 - "$KIOSK_CONFIG" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+with open(path, encoding="utf-8") as handle:
+    config = json.load(handle)
+for page in config.get("pages", []):
+    if page.get("enabled") and page.get("url", "").startswith(("http://192.168.0.10:8101", "http://192.168.0.10:8123")):
+        page["url"] = "http://127.0.0.1:18101"
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(config, handle, indent=2)
+    handle.write("\n")
+PY
+    chown "$KIOSK_USER:$KIOSK_USER" "$KIOSK_CONFIG"
+  fi
 elif [ -s /etc/tv-kiosk/cloudconnexa-baiamonte-dashboard.ovpn ]; then
   systemctl enable --now tv-kiosk-cloudconnexa.service >/dev/null
 else

@@ -134,6 +134,15 @@ class InstallProfileTests(unittest.TestCase):
         for port in (18101, 18998, 18999, 18199):
             self.assertIn(str(port), edge)
 
+    def test_baiamonte_can_install_authenticated_cloud_edge_fallback(self):
+        setup = (ROOT / "scripts" / "apply-system-config.sh").read_text(encoding="utf-8")
+        edge = (ROOT / "scripts" / "rahamin-kiosk-baiamonte-edge").read_text(encoding="utf-8")
+        self.assertIn("baiamonte-cloudflare.env", setup)
+        self.assertIn("http://127.0.0.1:18101", setup)
+        self.assertIn("CF-Access-Client-Id", edge)
+        self.assertIn("CF-Access-Client-Secret", edge)
+        self.assertIn("proxy_next_upstream", edge)
+
     def test_firstboot_explicitly_tries_both_wifi_profiles_without_wizard(self):
         firstboot = (ROOT / "image" / "tv-kiosk-firstboot").read_text(encoding="utf-8")
         unit = (ROOT / "image" / "tv-kiosk-firstboot.service").read_text(encoding="utf-8")

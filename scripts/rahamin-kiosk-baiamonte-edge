@@ -1,0 +1,75 @@
+#!/bin/sh
+# Create a loopback-only authenticated Cloudflare proxy for a Baiamonte kiosk.
+set -eu
+
+ENV_FILE=${KIOSK_BAIAMONTE_EDGE_ENV:-/etc/tv-kiosk/baiamonte-cloudflare.env}
+OUTPUT=${KIOSK_BAIAMONTE_NGINX_CONFIG:-/etc/nginx/conf.d/tv-kiosk-baiamonte.conf}
+
+[ -r "$ENV_FILE" ] || { echo "Missing Baiamonte Cloudflare configuration: $ENV_FILE" >&2; exit 1; }
+
+python3 - "$ENV_FILE" "$OUTPUT" <<'PY'
+import os
+import re
+import shlex
+import sys
+from pathlib import Path
+from urllib.parse import urlparse
+
+source, output = map(Path, sys.argv[1:])
+values = {}
+for raw in source.read_text(encoding="utf-8").splitlines():
+    line = raw.strip()
+    if not line or line.startswith("#") or "=" not in line:
+        continue
+    key, value = line.split("=", 1)
+    parsed = shlex.split(value, posix=True)
+    values[key.strip()] = parsed[0] if parsed else ""
+
+origin = values.get("BAIAMONTE_CLOUD_ORIGIN", "")
+token_id = values.get("CLOUDFLARE_ACCESS_CLIENT_ID", "")
+token_secret = values.get("CLOUDFLARE_ACCESS_CLIENT_SECRET", "")
+parsed = urlparse(origin)
+safe_token = re.compile(r"^[A-Za-z0-9._-]{8,256}$")
+if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+    raise SystemExit("BAIAMONTE_CLOUD_ORIGIN must be an HTTPS origin without embedded credentials")
+if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+    raise SystemExit("BAIAMONTE_CLOUD_ORIGIN must contain only scheme and hostname")
+if not safe_token.fullmatch(token_id) or not safe_token.fullmatch(token_secret):
+    raise SystemExit("Cloudflare Access service-token credentials are missing or invalid")
+
+upstream = f"https://{parsed.hostname}" + (f":{parsed.port}" if parsed.port else "")
+config = f'''map $http_upgrade $connection_upgrade {{
+    default upgrade;
+    '' close;
+}}
+server {{
+    listen 127.0.0.1:18101;
+    server_name _;
+    location / {{
+        proxy_pass {upstream};
+        proxy_http_version 1.1;
+        proxy_ssl_server_name on;
+        proxy_ssl_name {parsed.hostname};
+        proxy_set_header Host {parsed.hostname};
+        proxy_set_header CF-Access-Client-Id "{token_id}";
+        proxy_set_header CF-Access-Client-Secret "{token_secret}";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 90s;
+        proxy_next_upstream error timeout http_502 http_503 http_504;
+        proxy_redirect https://{parsed.hostname}/ http://127.0.0.1:18101/;
+    }}
+}}
+'''
+output.parent.mkdir(parents=True, exist_ok=True)
+temporary = output.with_suffix(output.suffix + ".new")
+temporary.write_text(config, encoding="utf-8")
+os.chmod(temporary, 0o600)
+os.replace(temporary, output)
+PY
+
+rm -f /etc/nginx/sites-enabled/default
+nginx -t
+systemctl enable nginx.service >/dev/null
+systemctl restart nginx.service

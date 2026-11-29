@@ -33,7 +33,7 @@ requested_step = 0
 BOOT_MIN_SECONDS = 4
 PAGE_RETRY_SECONDS = 15
 PAGE_HEALTH_SECONDS = 30
-OFFLINE_RELOAD_SECONDS = 300
+OFFLINE_RELOAD_SECONDS = 60
 DRM_CONNECTORS = Path("/sys/class/drm")
 MOM_OUTPUTS = ("HDMI-A-1", "HDMI-A-2")
 MOM_HOTPLUG_PROBE_SECONDS = 5
@@ -291,9 +291,10 @@ def page_reachable(url, timeout=6):
     try:
         with urlopen(request, timeout=timeout):
             return True
-    except HTTPError:
-        # A 401, 403, or 405 still proves that the web server is available.
-        return True
+    except HTTPError as error:
+        # Authentication and method errors prove that the server is available;
+        # gateway/server errors do not prove that the dashboard is usable.
+        return error.code < 500
     except (OSError, URLError, ValueError):
         return False
 
