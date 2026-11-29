@@ -7,7 +7,7 @@ OUTPUT=${KIOSK_BAIAMONTE_NGINX_CONFIG:-/etc/nginx/conf.d/tv-kiosk-baiamonte.conf
 
 [ -r "$ENV_FILE" ] || { echo "Missing Baiamonte Cloudflare configuration: $ENV_FILE" >&2; exit 1; }
 
-python3 - "$ENV_FILE" "$OUTPUT" <<'PY'
+CONFIG_STATE=$(python3 - "$ENV_FILE" "$OUTPUT" <<'PY'
 import os
 import re
 import shlex
@@ -87,11 +87,25 @@ output.parent.mkdir(parents=True, exist_ok=True)
 temporary = output.with_suffix(output.suffix + ".new")
 temporary.write_text(config, encoding="utf-8")
 os.chmod(temporary, 0o600)
-os.replace(temporary, output)
+try:
+    unchanged = output.read_bytes() == temporary.read_bytes()
+except OSError:
+    unchanged = False
+if unchanged:
+    temporary.unlink()
+    print("unchanged")
+else:
+    os.replace(temporary, output)
+    print("changed")
 PY
+)
 
 rm -f /etc/nginx/sites-enabled/default
 install -d -m 0755 -o www-data -g www-data /var/cache/nginx/tv-kiosk-baiamonte
 nginx -t
 systemctl enable nginx.service >/dev/null
-systemctl restart nginx.service
+if ! systemctl is-active --quiet nginx.service; then
+  systemctl start nginx.service
+elif [ "$CONFIG_STATE" = changed ]; then
+  systemctl reload nginx.service
+fi

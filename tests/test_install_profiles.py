@@ -146,6 +146,9 @@ class InstallProfileTests(unittest.TestCase):
         self.assertIn("proxy_cache_use_stale", edge)
         self.assertIn("map-tile|weather-tile|nexrad-tile", edge)
         self.assertIn("proxy_cache_valid 200 30d", edge)
+        self.assertIn('if unchanged:', edge)
+        self.assertIn('systemctl reload nginx.service', edge)
+        self.assertNotIn('systemctl restart nginx.service', edge)
 
     def test_firstboot_explicitly_tries_both_wifi_profiles_without_wizard(self):
         firstboot = (ROOT / "image" / "tv-kiosk-firstboot").read_text(encoding="utf-8")
