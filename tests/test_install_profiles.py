@@ -142,6 +142,10 @@ class InstallProfileTests(unittest.TestCase):
         self.assertIn("CF-Access-Client-Id", edge)
         self.assertIn("CF-Access-Client-Secret", edge)
         self.assertIn("proxy_next_upstream", edge)
+        self.assertIn("proxy_cache_path", edge)
+        self.assertIn("proxy_cache_use_stale", edge)
+        self.assertIn("map-tile|weather-tile|nexrad-tile", edge)
+        self.assertIn("proxy_cache_valid 200 30d", edge)
 
     def test_firstboot_explicitly_tries_both_wifi_profiles_without_wizard(self):
         firstboot = (ROOT / "image" / "tv-kiosk-firstboot").read_text(encoding="utf-8")

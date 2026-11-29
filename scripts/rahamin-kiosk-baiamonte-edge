@@ -38,14 +38,7 @@ if not safe_token.fullmatch(token_id) or not safe_token.fullmatch(token_secret):
     raise SystemExit("Cloudflare Access service-token credentials are missing or invalid")
 
 upstream = f"https://{parsed.hostname}" + (f":{parsed.port}" if parsed.port else "")
-config = f'''map $http_upgrade $connection_upgrade {{
-    default upgrade;
-    '' close;
-}}
-server {{
-    listen 127.0.0.1:18101;
-    server_name _;
-    location / {{
+proxy_common = f'''
         proxy_pass {upstream};
         proxy_http_version 1.1;
         proxy_ssl_server_name on;
@@ -58,7 +51,35 @@ server {{
         proxy_connect_timeout 10s;
         proxy_read_timeout 90s;
         proxy_next_upstream error timeout http_502 http_503 http_504;
-        proxy_redirect https://{parsed.hostname}/ http://127.0.0.1:18101/;
+        proxy_redirect https://{parsed.hostname}/ http://127.0.0.1:18101/;'''
+cache_common = '''
+        proxy_cache kiosk_baiamonte;
+        proxy_cache_lock on;
+        proxy_cache_use_stale error timeout invalid_header updating http_500 http_502 http_503 http_504;
+        proxy_ignore_headers Cache-Control Expires Set-Cookie;
+        proxy_hide_header Set-Cookie;
+        add_header X-Kiosk-Cache $upstream_cache_status always;'''
+config = f'''proxy_cache_path /var/cache/nginx/tv-kiosk-baiamonte levels=1:2 keys_zone=kiosk_baiamonte:16m max_size=512m inactive=30d use_temp_path=off;
+
+map $http_upgrade $connection_upgrade {{
+    default upgrade;
+    '' close;
+}}
+server {{
+    listen 127.0.0.1:18101;
+    server_name _;
+    location ~ ^/traffic-app/adsb/api/(?:map-tile|weather-tile|nexrad-tile)/ {{
+{proxy_common}
+{cache_common}
+        proxy_cache_valid 200 30d;
+    }}
+    location ~* \.(?:css|js|png|jpe?g|svg|ico|webmanifest|woff2?)$ {{
+{proxy_common}
+{cache_common}
+        proxy_cache_valid 200 1d;
+    }}
+    location / {{
+{proxy_common}
     }}
 }}
 '''
