@@ -68,6 +68,21 @@ map $http_upgrade $connection_upgrade {{
 server {{
     listen 127.0.0.1:18101;
     server_name _;
+    location = / {{
+{proxy_common}
+{cache_common}
+        proxy_cache_valid 200 5m;
+    }}
+    location = /tv {{
+{proxy_common}
+{cache_common}
+        proxy_cache_valid 200 5m;
+    }}
+    location ~ ^/traffic-app/(?:adsb/display|ais/tv)$ {{
+{proxy_common}
+{cache_common}
+        proxy_cache_valid 200 1d;
+    }}
     location ~ ^/traffic-app/adsb/api/(?:map-tile|weather-tile|nexrad-tile)/ {{
 {proxy_common}
 {cache_common}
