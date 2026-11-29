@@ -73,7 +73,7 @@ server {{
 {cache_common}
         proxy_cache_valid 200 30d;
     }}
-    location ~* \.(?:css|js|png|jpe?g|svg|ico|webmanifest|woff2?)$ {{
+    location ~* \\.(?:css|js|png|jpe?g|svg|ico|webmanifest|woff2?)$ {{
 {proxy_common}
 {cache_common}
         proxy_cache_valid 200 1d;
@@ -91,6 +91,7 @@ os.replace(temporary, output)
 PY
 
 rm -f /etc/nginx/sites-enabled/default
+install -d -m 0755 -o www-data -g www-data /var/cache/nginx/tv-kiosk-baiamonte
 nginx -t
 systemctl enable nginx.service >/dev/null
 systemctl restart nginx.service
