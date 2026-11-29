@@ -3,6 +3,14 @@ set -eu
 
 APP_DIR=${KIOSK_APP_DIR:-/opt/tv-kiosk}
 BRANCH=${KIOSK_UPDATE_BRANCH:-main}
+UPDATE_LOG=/home/kiosk/.config/tv-kiosk/update.log
+
+# Keep the latest unattended update transcript readable through maintenance
+# SSH. The systemd journal is intentionally not available to the kiosk user.
+if id kiosk >/dev/null 2>&1 && [ -d /home/kiosk/.config/tv-kiosk ]; then
+  install -m 0644 -o kiosk -g kiosk /dev/null "$UPDATE_LOG"
+  exec >> "$UPDATE_LOG" 2>&1
+fi
 
 cd "$APP_DIR"
 
