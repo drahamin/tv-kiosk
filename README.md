@@ -100,6 +100,7 @@ The kiosk listens for the Samsung television remote through Anynet+ (HDMI-CEC),
 with no USB receiver or keyboard required. Enable Anynet+ on the TV, then use:
 
 - Left/Right change pages and Up/Down zoom the active ADS-B, AIS, or weather map on both Rahamin and Baiamonte displays;
+- Menu/Info opens the Baiamonte display controls; while they are open, Up/Down moves between controls, Left/Right changes the selected value, Select activates a button, and Back closes the panel;
 - OK activates the selected control;
 - Play/Pause pauses or resumes rotation when the displayed dashboard supports it;
 - Fast-forward and Rewind to zoom in and out;

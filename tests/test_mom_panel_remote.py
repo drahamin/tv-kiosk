@@ -29,7 +29,7 @@ class MomPanelRemoteTests(unittest.TestCase):
     def target(port, url=panel.MOM_PANEL_ORIGIN + "/", id="testBaiamonte"):
         return {"type": "page", "url": url, "id": id, "webSocketDebuggerUrl": f"ws://127.0.0.1:{port}/devtools/page/{id}"}
 
-    def test_libcec_mapped_input_dispatch_uses_exact_labels_and_only_mom(self):
+    def test_libcec_mapped_input_dispatch_routes_panel_controls_for_mom(self):
         launcher = (ROOT / "scripts" / "rahamin-kiosk-remote").read_text()
         funcs = launcher.split('echo "Rahamin Kiosk Samsung remote listener starting"', 1)[0]
         shell = funcs + """
@@ -49,8 +49,33 @@ send_action close_panel
             "panel-action close", "panel-action close", "panel-action close",
             "panel-action toggle", "panel-action toggle",
             "existing-keys -M ctrl -P minus -p minus -m ctrl",
-            "existing-keys -P up -p up",
+            "panel-action previous_control",
             "existing-keys -M ctrl -P minus -p minus -m ctrl",
+        ])
+
+    def test_baiamonte_maps_menu_back_and_open_panel_navigation(self):
+        launcher = (ROOT / "scripts" / "rahamin-kiosk-remote").read_text()
+        funcs = launcher.split('echo "Rahamin Kiosk Samsung remote listener starting"', 1)[0]
+        shell = funcs + """
+timeout() { printf 'panel-action %s\\n' "$4"; }
+wtype() { printf 'key %s\\n' "$*"; }
+for fixture in \
+  'key pressed: root menu (9)' \
+  'key pressed: exit (d)' \
+  'key pressed: up (1)' \
+  'key pressed: down (2)' \
+  'key pressed: left (3)' \
+  'key pressed: right (4)' \
+  'key pressed: select (0)'; do
+    action="$(cec_action "$fixture")"
+    [ -n "$action" ] && send_action "$action"
+done
+"""
+        result = subprocess.run(["/bin/sh", "-c", "KIOSK_VARIANT=baiamonte\n" + shell], capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.splitlines(), [
+            "panel-action toggle", "panel-action close", "panel-action previous_control",
+            "panel-action next_control", "panel-action decrease", "panel-action increase",
+            "panel-action activate",
         ])
 
     def test_only_matching_target_local_socket_is_used_in_either_layout(self):
@@ -70,6 +95,20 @@ send_action close_panel
                 self.assertEqual(args[1], "Runtime.evaluate")
                 self.assertIn("controlClose", args[2]["expression"])
                 self.assertIn("panel.hidden", args[2]["expression"])
+
+    def test_baiamonte_uses_only_the_enabled_configured_page(self):
+        port = panel.DEBUG_PORT
+        configured = "http://192.168.0.10:8101"
+        with (
+            patch.object(panel, "KIOSK_VARIANT", "baiamonte"),
+            patch.object(panel, "baiamonte_panel_url", return_value=configured),
+            patch.object(panel, "devtools", return_value=[self.target(port, configured + "/")]),
+            patch.object(panel, "websocket_command", return_value={"result": {"value": True}}) as command,
+        ):
+            self.assertTrue(panel.mom_panel_action("next_control"))
+        args, _ = command.call_args
+        self.assertIn("next_control", args[2]["expression"])
+        self.assertIn("querySelectorAll('select,input,button')", args[2]["expression"])
 
     def test_no_action_in_other_profiles_or_with_ambiguous_or_untrusted_targets(self):
         port = panel.DEBUG_PORT
