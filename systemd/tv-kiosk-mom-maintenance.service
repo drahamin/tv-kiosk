@@ -1,0 +1,22 @@
+[Unit]
+Description=Private Cloudflare maintenance connection for Mom's kiosk
+Wants=network-online.target
+After=network-online.target
+ConditionPathIsExecutable=/usr/bin/cloudflared
+ConditionPathExists=/etc/tv-kiosk/mom-maintenance.token
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+DynamicUser=yes
+LoadCredential=tunnel-token:/etc/tv-kiosk/mom-maintenance.token
+ExecStart=/usr/bin/cloudflared tunnel --no-autoupdate run --token-file %d/tunnel-token
+Restart=always
+RestartSec=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

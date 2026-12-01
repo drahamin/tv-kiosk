@@ -272,6 +272,26 @@ on the Pi. CloudConnexa is rejected and disabled for this image. Admin remains
 at `http://<pi-address>:8999/admin`, SSH remains key-only as `kiosk`, and the
 normal GitHub update timer remains enabled.
 
+### Mom-only remote SSH maintenance
+
+The four display Access credentials above can read dashboards; they cannot
+bring a maintenance tunnel online. From a trusted local admin session, install
+the official Cloudflare `cloudflared` package (2025.4.0 or newer, binary at
+`/usr/bin/cloudflared`) and provision a **dedicated** remotely managed tunnel
+for Mom. Gate the SSH route with Cloudflare Access for approved maintainers
+before enrollment, target only the Pi's SSH service, and retain key-only
+OpenSSH. Do not open router ports or reuse the ERP tunnel.
+
+Save only that tunnel's token locally at
+`/etc/tv-kiosk/mom-maintenance.token` (regular file, owned by root:root,
+mode 0600 or 0400). Do not put it into Git, kiosk logs, or a shared image.
+On Mom's next normal update the installer enables and starts the dedicated
+service on opted-in units, and systemd retries after connection failures.
+Unenrolled units and other kiosk variants are left alone. Confirm the connector
+is healthy in Cloudflare and verify a key-only login from off-site; systemd's
+local status alone is not enough. To opt out, disable and stop
+`tv-kiosk-mom-maintenance.service`, then remove its local token.
+
 ### Kiosk troubleshooting branch
 
 - The display badge shows a friendly label, short display-only hardware ID and

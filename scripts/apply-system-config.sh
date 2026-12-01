@@ -13,6 +13,11 @@ STATE_DIR=/var/lib/rahamin-kiosk
 if [ -r /etc/tv-kiosk/kiosk.env ]; then
   . /etc/tv-kiosk/kiosk.env
 fi
+# Maintenance is independent of the dashboard edge and must not block updates.
+if [ "${KIOSK_VARIANT:-auto}" = mom ]; then
+  KIOSK_APP_DIR="$APP_DIR" sh "$APP_DIR/scripts/apply-mom-maintenance.sh" mom ||
+    echo "Mom maintenance tunnel needs attention; continuing kiosk setup" >&2
+fi
 if [ -z "${KIOSK_HARDWARE_PROFILE:-}" ]; then
   HARDWARE_MODEL=$(tr -d '\000' < /proc/device-tree/model 2>/dev/null || printf 'Raspberry Pi')
   KIOSK_HARDWARE_PROFILE=$(KIOSK_PROFILE=auto KIOSK_HARDWARE_MODEL="$HARDWARE_MODEL" sh "$APP_DIR/scripts/detect-hardware-profile")
