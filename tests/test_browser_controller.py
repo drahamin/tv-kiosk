@@ -12,6 +12,33 @@ spec.loader.exec_module(controller)
 
 
 class BrowserControllerTests(unittest.TestCase):
+    def test_badge_identifier_is_stable_and_distinguishes_boards(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first, second = [Path(directory) / name for name in ("a", "b")]
+            first.write_bytes(b"one\0")
+            second.write_bytes(b"two\0")
+            self.assertRegex(controller.kiosk_badge_id((first,)), r"^[A-F0-9]{8}$")
+            self.assertEqual(controller.kiosk_badge_id((first,)), controller.kiosk_badge_id((first,)))
+            self.assertNotEqual(controller.kiosk_badge_id((first,)), controller.kiosk_badge_id((second,)))
+
+    def test_badge_does_not_enter_external_or_admin_pages(self):
+        for url in ("https://example.org/", "http://192.168.86.60:8999/admin",
+                    "http://192.168.0.10:8101/setup", "file:///tmp/x", "http://u:p@127.0.0.1/"):
+            self.assertIsNone(controller.dashboard_origin(url))
+        self.assertEqual(controller.dashboard_origin("http://192.168.0.10:8101/tv"),
+                         "http://192.168.0.10:8101")
+
+    def test_badge_updates_only_one_matching_dashboard_target(self):
+        url = "http://192.168.0.10:8101/tv"
+        targets = [{"type": "page", "url": url, "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/example"}]
+        with patch.object(controller, "devtools", return_value=targets), patch.object(
+            controller, "websocket_command", return_value={"result": {"value": "Office · 1234ABCD · 192.168.86.60"}}
+        ) as command:
+            self.assertTrue(controller.show_kiosk_badge({"title": "Office"}, url, "1234ABCD", local_ip="192.168.86.60"))
+            self.assertIn("badge.style.right", command.call_args.args[2]["expression"])
+            self.assertFalse(controller.show_kiosk_badge({"title": "Office"}, "http://192.168.86.60/", "1234ABCD"))
+            self.assertEqual(command.call_count, 1)
+
     def test_remote_signals_select_previous_and_next_pages(self):
         source = MODULE_PATH.read_text(encoding="utf-8")
         self.assertIn("signal.SIGUSR1, request_page(1)", source)
@@ -155,6 +182,59 @@ class BrowserControllerTests(unittest.TestCase):
                     controller.resolved_dashboard_url("http://192.168.0.10:8123"),
                     "http://192.168.0.10:8123",
                 )
+
+    def test_baiamonte_managed_edge_falls_back_on_outage_and_recovers(self):
+        edge = "http://127.0.0.1:18101/tv?display=office#inside"
+        direct = "http://192.168.0.10:8101/tv?display=office#inside"
+        route = controller.BaiamonteLanRoute()
+        with (
+            patch.object(controller, "KIOSK_VARIANT", "baiamonte"),
+            patch.object(controller, "baiamonte_lan_route", route),
+            patch.object(controller, "baiamonte_lan_tv_reachable", side_effect=[True, False, True]) as probe,
+            patch.object(controller.time, "monotonic", side_effect=[10, 11, 26, 27, 42]),
+        ):
+            self.assertEqual(
+                [controller.resolved_dashboard_url(edge) for _ in range(5)],
+                [direct, direct, edge, edge, direct],
+            )
+        self.assertEqual(probe.call_count, 3)
+
+    def test_baiamonte_route_does_not_probe_for_mom_or_custom_urls(self):
+        edge = "http://127.0.0.1:18101"
+        with patch.object(controller.baiamonte_lan_route, "available") as probe:
+            for variant in ("mom", "rahamin", "auto"):
+                with patch.object(controller, "KIOSK_VARIANT", variant):
+                    self.assertEqual(controller.resolved_dashboard_url(edge), edge)
+            with patch.object(controller, "KIOSK_VARIANT", "baiamonte"):
+                for url in (
+                    "https://edge.example/tv",
+                    "http://127.0.0.1:18101/custom",
+                    "http://127.0.0.1:18101/tv;custom",
+                    "http://127.0.0.1:18102/tv",
+                    "http://user@127.0.0.1:18101/tv",
+                ):
+                    self.assertEqual(controller.resolved_dashboard_url(url), url)
+        probe.assert_not_called()
+
+    def test_baiamonte_probe_identifies_dashboard_without_tokens_or_redirects(self):
+        connection = MagicMock()
+        response = connection.getresponse.return_value
+        response.getheader.return_value = "text/html; charset=utf-8"
+        response.read.return_value = b'<meta name="baiamonte-version" content="1.11.164"><meta name="application-name" content="Baiamonte Live">'
+        with patch.object(controller, "HTTPConnection", return_value=connection) as connect:
+            response.status = 200
+            self.assertTrue(controller.baiamonte_lan_tv_reachable())
+            connect.assert_called_once_with("192.168.0.10", 8101, timeout=2)
+            connection.request.assert_called_once_with("GET", "/tv", headers={"Accept": "text/html"})
+            response.read.assert_called_once_with(2048)
+            connection.close.assert_called_once()
+            response.status = 302
+            self.assertFalse(controller.baiamonte_lan_tv_reachable())
+            response.status = 200
+            response.read.return_value = b"<html>Generic server or login page</html>"
+            self.assertFalse(controller.baiamonte_lan_tv_reachable())
+            connection.request.side_effect = TimeoutError
+            self.assertFalse(controller.baiamonte_lan_tv_reachable())
 
     def test_display_size_uses_current_hdmi_mode(self):
         result = MagicMock(stdout="HDMI-A-1\n  3840x2160 px, 60.000000 Hz (current)\n")

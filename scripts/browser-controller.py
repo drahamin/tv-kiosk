@@ -2,8 +2,11 @@
 """Run the hardware-appropriate full-screen browser from kiosk.json."""
 
 import json
+import hashlib
+import ipaddress
 import os
 import base64
+from http.client import HTTPConnection, HTTPException
 import signal
 import socket
 import struct
@@ -28,6 +31,10 @@ CLOUDCONNEXA_STATUS = Path(os.environ.get("KIOSK_CLOUDCONNEXA_STATUS", "/run/tv-
 BAIAMONTE_LOCAL_HOST = os.environ.get("KIOSK_BAIAMONTE_HOST", "192.168.0.10")
 BAIAMONTE_LOCAL_PORT = int(os.environ.get("KIOSK_BAIAMONTE_PORT", "8123"))
 BAIAMONTE_VPN_URL = os.environ.get("KIOSK_BAIAMONTE_VPN_URL", "http://ha.dashboard.baiamonte:8123")
+BAIAMONTE_TV_HOST = "192.168.0.10"
+BAIAMONTE_TV_PORT = 8101
+BAIAMONTE_EDGE_NETLOC = "127.0.0.1:18101"
+BAIAMONTE_ROUTE_PROBE_SECONDS = 15
 running = True
 requested_step = 0
 BOOT_MIN_SECONDS = 4
@@ -68,6 +75,7 @@ def load_config():
     if not 1 <= len(pages) <= 5:
         raise ValueError("Rahamin Kiosk requires one to five enabled pages")
     return {
+        "title": str(config.get("title", "Rahamin Kiosk")),
         "rotation_seconds": max(5, int(config.get("rotation_seconds", 45))),
         "zoom_percent": int(config.get("zoom_percent", 100)),
         "audio_enabled": bool(config.get("audio_enabled", True)),
@@ -79,6 +87,124 @@ def load_config():
     }
 
 
+def kiosk_badge_id(identity_paths=None):
+    """Derive a display-only identifier without exposing a board serial."""
+    if identity_paths is None:
+        identity_paths = (
+            Path("/sys/firmware/devicetree/base/serial-number"),
+            Path("/etc/machine-id"),
+        )
+    for path in identity_paths:
+        try:
+            identity = path.read_bytes().strip(b"\x00\r\n ")
+        except OSError:
+            continue
+        if identity and set(identity) != {ord("0")}:
+            return hashlib.sha256(b"tv-kiosk-display-id-v1\x00" + identity).hexdigest()[:8].upper()
+    return None
+
+
+def dashboard_origin(url):
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
+            return None
+        if parsed.path.startswith(("/admin", "/setup", "/login", "/auth")):
+            return None
+        host = parsed.hostname
+        if host not in ("localhost", "ha.dashboard.baiamonte"):
+            addr = ipaddress.IPv4Address(host)
+            if not any(addr in ipaddress.IPv4Network(net) for net in (
+                "127.0.0.0/8", "192.168.86.0/24", "192.168.0.0/24", "192.168.87.0/24",
+            )):
+                return None
+        return f"{parsed.scheme}://{host}" + (
+            f":{parsed.port}" if parsed.port and parsed.port != (80 if parsed.scheme == "http" else 443) else ""
+        )
+    except (ValueError, TypeError):
+        return None
+
+
+def kiosk_badge_ipv4():
+    # UDP connect selects an interface without sending a packet.
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+            route.connect(("192.0.2.1", 9))
+            address = ipaddress.IPv4Address(route.getsockname()[0])
+        if any(address in ipaddress.IPv4Network(net) for net in (
+            "192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12",
+        )):
+            return str(address)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def badge_expression(origin, text):
+    return r"""(function(){
+      if (location.origin !== %s || !document.body ||
+          /^\/(?:admin|setup|login|auth)(?:\/|$)/.test(location.pathname)) return false;
+      const parent = document.body;
+      let badge = document.getElementById('rahamin-kiosk-id');
+      if (!badge) {
+        badge = document.createElement('span'); badge.id = 'rahamin-kiosk-id';
+        badge.setAttribute('aria-label', 'Kiosk identifier');
+        Object.assign(badge.style, {
+          color:'#f5dfaa', background:'#101c24ed', padding:'3px 7px',
+          border:'1px solid #b79d67', borderRadius:'5px', font:'600 clamp(11px, 0.85vw, 20px) system-ui, sans-serif',
+          letterSpacing:'0.02em', whiteSpace:'nowrap', pointerEvents:'none',
+          userSelect:'none', lineHeight:'1.1', zIndex:'2147483647'
+        });
+      }
+      if (badge.parentElement !== parent) parent.appendChild(badge);
+      badge.style.position = 'fixed';
+      badge.style.right = '12px';
+      badge.style.bottom = 'auto'; badge.style.left = 'auto'; badge.style.marginInlineStart = '0';
+      const toggle = document.getElementById('controlToggle');
+      const controls = toggle && document.getElementById('tvPageSetBadge') ?
+          toggle.closest('.controls') : null;
+      if (controls) {
+        controls.style.gap = '5px';
+        controls.setAttribute('role', 'group');
+        controls.setAttribute('aria-label', 'Dashboard playback and settings');
+        controls.querySelectorAll('button').forEach(function(button) {
+          const size = 'clamp(32px, 1.25vw, 48px)';
+          button.style.setProperty('width', size, 'important');
+          button.style.setProperty('height', size, 'important');
+          button.style.setProperty('min-width', size, 'important');
+          button.style.setProperty('min-height', size, 'important');
+          button.style.setProperty('padding', '0', 'important');
+          button.style.setProperty('font-size', 'clamp(15px, .7vw, 24px)', 'important');
+        });
+      }
+      const rect = controls && controls.getBoundingClientRect();
+      const edge = rect && rect.width > 0 ? rect.bottom : 0;
+      badge.style.top = (edge > 0 && edge < window.innerHeight / 3 ? Math.ceil(edge) + 8 : 12) + 'px';
+      badge.textContent = %s;
+      return badge.textContent;
+    })()""" % (json.dumps(origin), json.dumps(text))
+
+
+def show_kiosk_badge(config, url, device_id, port=DEBUG_PORT, local_ip=None):
+    origin = dashboard_origin(url)
+    if not origin or not device_id:
+        return False
+    title = str(config.get("title") or "").strip()
+    label = f"{title[:40]} · {device_id}" if title and title != "Rahamin Kiosk" else f"Kiosk {device_id}"
+    if local_ip:
+        label += f" · {local_ip}"
+    try:
+        targets = [item for item in devtools("/json/list", timeout=1, port=port)
+                   if item.get("type") == "page"]
+        if len(targets) != 1 or dashboard_origin(targets[0].get("url", "")) != origin:
+            return False
+        result = websocket_command(targets[0]["webSocketDebuggerUrl"], "Runtime.evaluate",
+                                   {"expression": badge_expression(origin, label), "returnByValue": True}, timeout=1)
+        return result.get("result", {}).get("value") == label
+    except (OSError, URLError, ValueError, RuntimeError, KeyError, TypeError):
+        return False
+
+
 def cloudconnexa_connected():
     try:
         status = json.loads(CLOUDCONNEXA_STATUS.read_text(encoding="utf-8"))
@@ -87,15 +213,71 @@ def cloudconnexa_connected():
         return False
 
 
+def baiamonte_lan_tv_reachable():
+    """Identify the private TV app without a forward proxy or redirect."""
+    connection = HTTPConnection(BAIAMONTE_TV_HOST, BAIAMONTE_TV_PORT, timeout=2)
+    try:
+        connection.request("GET", "/tv", headers={"Accept": "text/html"})
+        response = connection.getresponse()
+        if response.status != 200 or not (response.getheader("Content-Type") or "").lower().startswith("text/html"):
+            return False
+        head = response.read(2048)
+        return b'name="baiamonte-version"' in head and b'content="Baiamonte Live"' in head
+    except (OSError, HTTPException):
+        return False
+    finally:
+        connection.close()
+
+
+class BaiamonteLanRoute:
+    """Recheck the private route periodically, not on every browser tick."""
+
+    def __init__(self):
+        self.next_probe = float("-inf")
+        self.reachable = False
+
+    def available(self):
+        now = time.monotonic()
+        if now >= self.next_probe:
+            self.reachable = baiamonte_lan_tv_reachable()
+            self.next_probe = now + BAIAMONTE_ROUTE_PROBE_SECONDS
+        return self.reachable
+
+
+baiamonte_lan_route = BaiamonteLanRoute()
+
+
+def baiamonte_managed_lan_url(url):
+    """Map only the installer-managed edge TV entry point to its private twin."""
+    try:
+        parsed = urlparse(str(url))
+    except ValueError:
+        return None
+    if (
+        parsed.scheme != "http" or parsed.netloc != BAIAMONTE_EDGE_NETLOC
+        or parsed.path not in ("", "/", "/tv") or parsed.params
+    ):
+        return None
+    lan = f"{BAIAMONTE_TV_HOST}:{BAIAMONTE_TV_PORT}"
+    return parsed._replace(netloc=lan, path=parsed.path or "/").geturl()
+
+
 def resolved_dashboard_url(url):
-    """Swap only the Baiamonte local HA origin for its private VPN origin."""
+    """Resolve the managed Baiamonte edge page and the legacy VPN origin."""
     if KIOSK_VARIANT != "baiamonte":
         return url
     try:
         parsed = urlparse(str(url))
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
     except ValueError:
         return url
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    # With an edge configuration, the installer persists this loopback URL.
+    # Keep it as the authenticated outage fallback. Only use the separate LAN
+    # origin for the known kiosk page on a Baiamonte image. Do not send any
+    # cloud token or forward Presence through the public edge.
+    lan_url = baiamonte_managed_lan_url(url)
+    if lan_url:
+        return lan_url if baiamonte_lan_route.available() else url
     if parsed.hostname == BAIAMONTE_LOCAL_HOST and port == BAIAMONTE_LOCAL_PORT and cloudconnexa_connected():
         return BAIAMONTE_VPN_URL
     return url
@@ -730,6 +912,7 @@ def supervise():
     if HARDWARE_PROFILE == "zero":
         supervise_cog()
         return
+    device_id = kiosk_badge_id()
     mom_dual_failed = False
     mom_hotplug = MomHotplugRecovery() if KIOSK_VARIANT == "mom" and dual_hdmi_capable() else None
     secondary_reachable = mom_secondary_reachable if KIOSK_VARIANT == "mom" else page_reachable
@@ -935,6 +1118,11 @@ def supervise():
                     if dual:
                         place_dual_windows(outputs, process, secondary_process)
                     enforce_fullscreen((DEBUG_PORT, DEBUG_PORT + 1) if dual else (DEBUG_PORT,))
+                    if device_id:
+                        address = kiosk_badge_ipv4()
+                        show_kiosk_badge(config, config["pages"][current]["url"], device_id, local_ip=address)
+                        if secondary_process is not None and not secondary_waiting:
+                            show_kiosk_badge(config, secondary_url, device_id, port=DEBUG_PORT + 1, local_ip=address)
                     next_geometry_check = time.monotonic() + 5
                 time.sleep(1)
         except Exception as exc:

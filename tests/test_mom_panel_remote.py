@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -39,21 +40,16 @@ for fixture in   'key pressed: exit (d) current(0) duration(0)'   'key pressed: 
     action="$(cec_action "$fixture")"
     [ -n "$action" ] && send_action "$action"
 done
-KIOSK_VARIANT=auto
-action="$(cec_action 'key pressed: exit (d)')"
-[ -n "$action" ] && send_action "$action"
-send_action close_panel
 """
         result = subprocess.run(["/bin/sh", "-c", "KIOSK_VARIANT=mom\n" + shell], capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout.splitlines(), [
-            "panel-action close", "panel-action close", "panel-action close",
-            "panel-action toggle", "panel-action toggle",
+            "panel-action toggle",
             "existing-keys -M ctrl -P minus -p minus -m ctrl",
             "panel-action previous_control",
             "existing-keys -M ctrl -P minus -p minus -m ctrl",
         ])
 
-    def test_baiamonte_maps_menu_back_and_open_panel_navigation(self):
+    def test_baiamonte_preserves_menu_back_and_uses_center_select(self):
         launcher = (ROOT / "scripts" / "rahamin-kiosk-remote").read_text()
         funcs = launcher.split('echo "Rahamin Kiosk Samsung remote listener starting"', 1)[0]
         shell = funcs + """
@@ -73,10 +69,99 @@ done
 """
         result = subprocess.run(["/bin/sh", "-c", "KIOSK_VARIANT=baiamonte\n" + shell], capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout.splitlines(), [
-            "panel-action toggle", "panel-action close", "panel-action previous_control",
+            "panel-action previous_control",
             "panel-action next_control", "panel-action decrease", "panel-action increase",
-            "panel-action activate",
+            "panel-action select_or_open",
         ])
+
+    def test_rahamin_and_auto_dispatch_panel_actions_but_keep_unhandled_keys(self):
+        launcher = (ROOT / "scripts" / "rahamin-kiosk-remote").read_text()
+        funcs = launcher.split('echo "Rahamin Kiosk Samsung remote listener starting"', 1)[0]
+        shell = funcs + """
+timeout() { if [ "${OPEN_PANEL:-0}" = 1 ]; then printf 'panel %s\\n' "$4"; else return 1; fi; }
+wtype() { printf 'key %s\\n' "$*"; }
+systemctl() { printf 'fallback %s\\n' "$*"; }
+KIOSK_PANEL_CEC_DEVICE=/dev/cec1
+cec_device=/dev/cec1
+OPEN_PANEL=1
+for fixture in 'key pressed: root menu (9)' 'key pressed: right (4)' 'key pressed: exit (d)'; do
+    action="$(cec_action "$fixture")"
+    [ -n "$action" ] && send_action "$action"
+done
+OPEN_PANEL=0
+send_action next_page
+send_action select
+send_action up
+OPEN_PANEL=1
+cec_device=/dev/cec0
+send_action toggle_panel
+send_action next_page
+cec_device=/dev/cec1
+KIOSK_PANEL_CEC_DEVICE=
+send_action toggle_panel
+send_action next_page
+"""
+        for variant in ("rahamin", "auto"):
+            with self.subTest(variant=variant):
+                result = subprocess.run(
+                    ["/bin/sh", "-c", f"KIOSK_VARIANT={variant}\n" + shell],
+                    capture_output=True, text=True, check=True,
+                )
+                self.assertEqual(result.stdout.splitlines(), [
+                    "panel increase",
+                    "fallback --user kill --kill-whom=main --signal=SIGUSR1 tv-kiosk-browser.service",
+                    "key -P Return -p Return", "key -P up -p up",
+                    "fallback --user kill --kill-whom=main --signal=SIGUSR1 tv-kiosk-browser.service",
+                    "fallback --user kill --kill-whom=main --signal=SIGUSR1 tv-kiosk-browser.service",
+                ])
+
+    def test_rahamin_requires_the_enabled_exact_private_secondary(self):
+        approved = panel.BAIAMONTE_TV_ORIGIN
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "kiosk.json"
+            for enabled, url, allow in (
+                (True, approved, True),
+                (True, approved + "/tv", True),
+                (False, approved, False),
+                ("true", approved, False),
+                (True, approved + "/private", False),
+                (True, approved + "/?page=private", False),
+                (True, "https://tenutabaiamonte.example/tv", False),
+                (True, "http://192.168.0.10:8123", False),
+            ):
+                with self.subTest(enabled=enabled, url=url):
+                    path.write_text(json.dumps({"secondary_display_enabled": enabled, "secondary_display_url": url}))
+                    port = panel.DEBUG_PORT + 1
+                    with (
+                        patch.object(panel, "KIOSK_VARIANT", "rahamin"),
+                        patch.object(panel, "CONFIG_PATH", path),
+                        patch.object(panel, "devtools", return_value=[self.target(port, url, id="BaiamonteSecond")]) as pages,
+                        patch.object(panel, "websocket_command", return_value={"result": {"value": True}}) as command,
+                    ):
+                        self.assertEqual(panel.mom_panel_action("toggle"), allow)
+                    if allow:
+                        pages.assert_called_once_with("/json/list", timeout=0.5, port=port)
+                        command.assert_called_once()
+                        self.assertEqual(command.call_args.args[0], f"ws://127.0.0.1:{port}/devtools/page/BaiamonteSecond")
+                    else:
+                        pages.assert_not_called()
+                        command.assert_not_called()
+
+    def test_rahamin_never_reaches_primary_or_unapproved_second_tab(self):
+        approved = panel.BAIAMONTE_TV_ORIGIN
+        for candidate in (
+            self.target(panel.DEBUG_PORT, approved),
+            self.target(panel.DEBUG_PORT + 1, "http://192.168.86.196/tv"),
+            self.target(panel.DEBUG_PORT + 1, approved + "/admin"),
+        ):
+            with (
+                patch.object(panel, "KIOSK_VARIANT", "auto"),
+                patch.object(panel, "rahamin_secondary_panel_url", return_value=approved),
+                patch.object(panel, "devtools", return_value=[candidate]),
+                patch.object(panel, "websocket_command") as command,
+            ):
+                self.assertFalse(panel.mom_panel_action("toggle"))
+            command.assert_not_called()
 
     def test_only_matching_target_local_socket_is_used_in_either_layout(self):
         for designated in (panel.DEBUG_PORT, panel.DEBUG_PORT + 1):
@@ -110,6 +195,33 @@ done
         self.assertIn("next_control", args[2]["expression"])
         self.assertIn("querySelectorAll('select,input,button')", args[2]["expression"])
 
+    def test_baiamonte_managed_edge_and_lan_panel_targets_stay_bounded(self):
+        port = panel.DEBUG_PORT
+        edge = "http://127.0.0.1:18101/tv"
+        lan = "http://192.168.0.10:8101/tv"
+        for urls, expected in (
+            ([edge], True),
+            ([lan], True),
+            ([edge, lan], False),
+            (["http://192.168.0.10:8101/other"], False),
+            (["http://192.168.0.99:8101/tv"], False),
+        ):
+            with self.subTest(urls=urls):
+                tabs = [self.target(port, url, f"page{i}") for i, url in enumerate(urls)]
+                with (
+                    patch.object(panel, "KIOSK_VARIANT", "baiamonte"),
+                    patch.object(panel, "baiamonte_panel_url", return_value=edge),
+                    patch.object(panel, "devtools", return_value=tabs),
+                    patch.object(panel, "websocket_command", return_value={"result": {"value": True}}) as command,
+                ):
+                    self.assertEqual(panel.mom_panel_action("toggle"), expected)
+                if expected:
+                    origin = urls[0].rsplit("/", 1)[0]
+                    self.assertIn(f'location.origin !== "{origin}"', command.call_args.args[2]["expression"])
+                    self.assertIn('location.pathname.replace', command.call_args.args[2]["expression"])
+                else:
+                    command.assert_not_called()
+
     def test_no_action_in_other_profiles_or_with_ambiguous_or_untrusted_targets(self):
         port = panel.DEBUG_PORT
         bad = self.target(port)
@@ -118,7 +230,7 @@ done
         malformed = self.target(port)
         malformed["webSocketDebuggerUrl"] = malformed["webSocketDebuggerUrl"].replace(str(port), "abc")
         for variant, action, targets in (
-            ("rahamin", "toggle", [[self.target(port)], []]),
+            ("unrelated", "toggle", [[self.target(port)], []]),
             ("mom", "bad-action", [[self.target(port)], []]),
             ("mom", "toggle", [[bad, wrong_port, malformed], []]),
             ("mom", "toggle", [[self.target(port)], [self.target(port + 1)]]),
@@ -156,7 +268,7 @@ done
                     js = """
 const vm = require('node:vm');
 const cfg = STATE;
-const localPanel = {hidden: cfg.hidden};
+const localPanel = {hidden: cfg.hidden, dataset: {}};
 let clicks = 0;
 const document = {title: cfg.title, visibilityState: cfg.visibility,
   getElementById(id) {

@@ -1,3 +1,5 @@
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -6,6 +8,51 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class RemoteControlTests(unittest.TestCase):
+    def test_addressed_adapter_outranks_earlier_bus_scan(self):
+        source = (ROOT / "scripts" / "rahamin-kiosk-remote").read_text(encoding="utf-8")
+        functions = source.split('echo "Rahamin Kiosk Samsung remote listener starting"', 1)[0]
+        helpers = """
+timeout() { shift; "$@"; }
+cec_ctl() {
+  printf 'address %s\\n' "$2" >> "$TRACE"
+  if [ "$2" = "$ADDRESSED" ]; then
+    printf 'Physical Address: 2.0.0.0\\n'
+  else
+    printf 'Physical Address: f.f.f.f\\n'
+  fi
+}
+cec_client() {
+  for value in "$@"; do device=$value; done
+  printf 'scan %s\\n' "$device" >> "$TRACE"
+  if [ "$device" = "$BUS_TV" ]; then printf 'device #0: TV\\n'; fi
+}
+find_cec_device
+"""
+        cases = (
+            ("/dev/null /dev/zero", "/dev/zero", "/dev/null", "/dev/zero",
+             ["address /dev/null", "address /dev/zero"]),
+            ("/dev/null /dev/zero", "", "/dev/null", "/dev/null",
+             ["address /dev/null", "address /dev/zero", "scan /dev/null"]),
+            ("/dev/null /dev/zero", "", "/dev/zero", "/dev/zero",
+             ["address /dev/null", "address /dev/zero", "scan /dev/null", "scan /dev/zero"]),
+            ("/dev/null /dev/zero", "", "", "",
+             ["address /dev/null", "address /dev/zero", "scan /dev/null", "scan /dev/zero"]),
+            ("/dev/null", "", "", "/dev/null", ["address /dev/null", "scan /dev/null"]),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            trace = Path(directory) / "trace"
+            for devices, addressed, bus_tv, selected, order in cases:
+                with self.subTest(devices=devices, addressed=addressed, bus_tv=bus_tv):
+                    trace.write_text("")
+                    fixture = functions.replace("/dev/cec*", devices).replace("cec-ctl", "cec_ctl").replace("cec-client", "cec_client")
+                    result = subprocess.run(
+                        ["/bin/sh", "-c", fixture + helpers],
+                        env={"TRACE": str(trace), "ADDRESSED": addressed, "BUS_TV": bus_tv},
+                        capture_output=True, text=True, check=True,
+                    )
+                    self.assertEqual(result.stdout.strip(), selected)
+                    self.assertEqual(trace.read_text().splitlines(), order)
+
     def test_samsung_remote_controls_navigation_and_zoom(self):
         script = (ROOT / "scripts" / "rahamin-kiosk-remote").read_text(encoding="utf-8")
         for command in ("key pressed: up", "key pressed: select", "key pressed: channel up", "key pressed: channel down", "key pressed: number0"):

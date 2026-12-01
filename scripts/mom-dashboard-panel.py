@@ -15,9 +15,28 @@ KIOSK_VARIANT = runtime["KIOSK_VARIANT"]
 DEBUG_PORT = runtime["DEBUG_PORT"]
 devtools = runtime["devtools"]
 websocket_command = runtime["websocket_command"]
+baiamonte_managed_lan_url = runtime["baiamonte_managed_lan_url"]
 MOM_PANEL_ORIGIN = "http://127.0.0.1:18101"
+BAIAMONTE_TV_ORIGIN = "http://192.168.0.10:8101"
 CONFIG_PATH = Path.home() / ".config/tv-kiosk/kiosk.json"
-PANEL_ACTIONS = {"close", "toggle", "previous_control", "next_control", "decrease", "increase", "activate"}
+PANEL_ACTIONS = {"close", "toggle", "previous_control", "next_control", "decrease", "increase", "activate", "select_or_open"}
+
+
+def rahamin_secondary_panel_url():
+    """Only the explicitly enabled, private Baiamonte TV on the second output."""
+    try:
+        config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        if not isinstance(config, dict) or config.get("secondary_display_enabled") is not True:
+            return ""
+        url = config.get("secondary_display_url")
+        if not isinstance(url, str):
+            return ""
+        value = url.rstrip("/")
+        if value in (BAIAMONTE_TV_ORIGIN, BAIAMONTE_TV_ORIGIN + "/tv"):
+            return value
+    except (OSError, ValueError, TypeError):
+        pass
+    return ""
 
 
 def baiamonte_panel_url():
@@ -48,10 +67,18 @@ def mom_panel_action(action):
     elif KIOSK_VARIANT == "baiamonte":
         expected_url = baiamonte_panel_url()
         ports = (DEBUG_PORT,)
+    elif KIOSK_VARIANT in ("rahamin", "auto"):
+        expected_url = rahamin_secondary_panel_url()
+        ports = (DEBUG_PORT + 1,)
     else:
         return False
     if not expected_url or action not in PANEL_ACTIONS:
         return False
+    expected_urls = {expected_url}
+    if KIOSK_VARIANT == "baiamonte":
+        lan_url = baiamonte_managed_lan_url(expected_url)
+        if lan_url:
+            expected_urls.add(lan_url.rstrip("/"))
     targets = []
     for port in ports:
         try:
@@ -64,7 +91,7 @@ def mom_panel_action(action):
             if (not isinstance(page, dict) or page.get("type") != "page" or
                     not isinstance(page.get("id"), str) or
                     not isinstance(page.get("url"), str) or
-                    page["url"].rstrip("/") != expected_url):
+                    page["url"].rstrip("/") not in expected_urls):
                 continue
             socket_url = page.get("webSocketDebuggerUrl")
             if not isinstance(socket_url, str):
@@ -74,13 +101,14 @@ def mom_panel_action(action):
                 if (socket_target.scheme == "ws" and socket_target.hostname == "127.0.0.1" and
                         socket_target.port == port and
                         socket_target.path == "/devtools/page/" + page.get("id", "")):
-                    targets.append(socket_url)
+                    targets.append((socket_url, page["url"].rstrip("/")))
             except ValueError:
                 continue
     if len(targets) != 1:
         return False
     # Check the document again inside Chromium to avoid acting after navigation.
-    parsed_expected = urlparse(expected_url)
+    socket_url, target_url = targets[0]
+    parsed_expected = urlparse(target_url)
     expected_origin = f"{parsed_expected.scheme}://{parsed_expected.netloc}"
     expected_path = parsed_expected.path.rstrip("/")
     expression = (
@@ -90,8 +118,12 @@ def mom_panel_action(action):
         "|| document.title !== 'Tenuta Baiamonte Live') return false; "
         "const panel = document.getElementById('tvControlPanel'); "
         "if (!panel) return false; const action = " + json.dumps(action) + "; "
-        "if (action === 'toggle') { const button=document.getElementById('controlToggle'); "
-        "if (!button) return false; button.click(); return true; } "
+        "if (action === 'toggle' || (action === 'select_or_open' && panel.hidden)) { const button=document.getElementById('controlToggle'); "
+        "if (!button || button.disabled || button.hidden) return false; button.click(); "
+        "if (!panel.hidden) {panel.dataset.remoteOpenedAt=String(Date.now()); "
+        "const first=document.getElementById('tvPageSelect');if(first)first.focus();} return true; } "
+        "if (action === 'select_or_open' && !panel.hidden && "
+        "Date.now()-Number(panel.dataset.remoteOpenedAt||0)<1500) return true; "
         "if (action === 'close') { if (panel.hidden) return false; "
         "const button=document.getElementById('controlClose'); if (!button) return false; "
         "button.click(); return true; } if (panel.hidden) return false; "
@@ -101,7 +133,7 @@ def mom_panel_action(action):
         "if (action === 'previous_control' || action === 'next_control') { "
         "index=(index+(action === 'previous_control'?-1:1)+controls.length)%controls.length; "
         "controls[index].focus(); return true; } const active=controls[index]; "
-        "if (action === 'activate') { active.click(); return true; } "
+        "if (action === 'activate' || action === 'select_or_open') { active.click(); return true; } "
         "const delta=action === 'increase'?1:-1; if (active.tagName === 'SELECT') { "
         "active.selectedIndex=(active.selectedIndex+delta+active.options.length)%active.options.length; "
         "active.dispatchEvent(new Event('change',{bubbles:true})); return true; } "
@@ -111,7 +143,7 @@ def mom_panel_action(action):
         "index=(index+delta+controls.length)%controls.length; controls[index].focus(); return true; })()"
     )
     try:
-        result = websocket_command(targets[0], "Runtime.evaluate", {
+        result = websocket_command(socket_url, "Runtime.evaluate", {
             "expression": expression, "returnByValue": True,
         }, timeout=0.5)
         return result.get("result", {}).get("value") is True

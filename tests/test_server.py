@@ -126,6 +126,26 @@ class KioskServerTests(unittest.TestCase):
         self.assertIn("PI 4 / PI 5", body)
         self.assertIn("CloudConnexa", body)
 
+    def test_authenticated_admin_identifies_each_kiosk_without_assuming_tv_size(self):
+        _token, csrf = self.module.new_session("admin")
+        session = {"username": "admin", "csrf": csrf}
+        snapshot = {**self.module.system_snapshot(), "hostname": "bai-office-32"}
+        office = self.module.admin_page(
+            {**self.config, "title": "Baiamonte Office 32 & TV"}, session, snapshot=snapshot
+        )
+        big_screen = self.module.admin_page(
+            {**self.config, "title": "Baiamonte Big Samsung"}, session,
+            snapshot={**snapshot, "hostname": "bai-big-samsung"},
+        )
+        self.assertIn("<h1>Baiamonte Office 32 &amp; TV</h1>", office)
+        self.assertIn("<strong>Hostname:</strong> bai-office-32", office)
+        self.assertIn("<title>Baiamonte Office 32 &amp; TV (bai-office-32) | Rahamin Kiosk</title>", office)
+        self.assertIn("<h1>Baiamonte Big Samsung</h1>", big_screen)
+        self.assertNotIn("bai-office-32", big_screen)
+        self.assertNotIn("SAMSUNG 75-INCH DISPLAY", office)
+        self.assertNotIn("bai-office-32", self.module.login_page())
+        self.assertNotIn("bai-office-32", self.get("/healthz")[1])
+
     def test_baiamonte_admin_documents_arrow_map_zoom(self):
         _token, csrf = self.module.new_session("admin")
         original = self.module.KIOSK_VARIANT

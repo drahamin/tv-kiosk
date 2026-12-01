@@ -76,6 +76,11 @@ The control center supports:
 - configuration backup, secure password changes, live status refresh, display
   restart, forced GitHub update, and clean Raspberry Pi reboot.
 
+Give each kiosk a unique **Display title** in Admin (for example,
+**Baiamonte Office 32**). Admin shows that title alongside the actual host name,
+and includes both in the browser tab. Set the display title rather than
+renaming the network host when you only need a visible label.
+
 Static address fields remain blank while DHCP is selected. Network changes can
 move the admin page to a new address. Saved Wi-Fi passwords are never displayed.
 Passwords are stored as salted PBKDF2 hashes and sessions use HTTP-only cookies.
@@ -106,9 +111,13 @@ with no USB receiver or keyboard required. Enable Anynet+ on the TV, then use:
 - Fast-forward and Rewind to zoom in and out;
 - Stop to reset browser zoom to 100%.
 
-On the Mom kiosk, Menu or Info can toggle the Baiamonte controls panel and
-Back/Return can close it if the TV forwards those keys through Anynet+. These
-keys do not change other kiosk pages or the TV's selected input.
+On Mom, or a Rahamin kiosk with the private Baiamonte TV enabled on HDMI 2,
+Menu or Info can toggle the Baiamonte controls panel and Back/Return can close
+it if the TV forwards those keys through Anynet+. These keys do not change
+other kiosk pages or the TV's selected input. On Rahamin, first set
+`KIOSK_PANEL_CEC_DEVICE` to the verified secondary HDMI CEC adapter in the
+remote service's user configuration. Without that match, the panel is not
+controlled and the ordinary key actions are unchanged.
 
 Samsung keeps the Channel rocker for television functions and may show an
 unsupported-mode message when it is pressed on an HDMI input. The passive CEC
@@ -262,3 +271,17 @@ through `MOM_ACCESS_CREDENTIALS_FILE`, pointing to a private JSON file with
 on the Pi. CloudConnexa is rejected and disabled for this image. Admin remains
 at `http://<pi-address>:8999/admin`, SSH remains key-only as `kiosk`, and the
 normal GitHub update timer remains enabled.
+
+### Kiosk troubleshooting branch
+
+- The display badge shows a friendly label, short display-only hardware ID and
+  private IPv4 for supported dashboards. It sits below the upper-right controls.
+- For the private Baiamonte dashboard, Select can open the panel and the arrows
+  navigate it. Use the on-screen Close control. Samsung Home and Back are not
+  intercepted. A repeat Select just after opening does not close the panel.
+- A Rahamin dual-display setup must explicitly pin its verified secondary HDMI
+  CEC adapter before the panel handler can use that output. Do not copy a
+  device-specific adapter setting to another Pi without checking the connector.
+- Test one matching kiosk before installing anywhere else. Confirm physical
+  buttons as well as browser behavior. Keep any known-good route or image in
+  place until the pilot is verified.
