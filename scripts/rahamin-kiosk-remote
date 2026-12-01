@@ -140,6 +140,15 @@ send_action() {
   esac
 }
 
+run_cec_listener() {
+  # libCEC writes to a pipe; flush each key event instead of waiting for a full buffer.
+  if command -v stdbuf >/dev/null 2>&1; then
+    stdbuf -oL -eL cec-client -t p -d 31 -o "Rahamin Kiosk" "$1"
+  else
+    cec-client -t p -d 31 -o "Rahamin Kiosk" "$1"
+  fi
+}
+
 echo "Rahamin Kiosk Samsung remote listener starting"
 while :; do
   # Register passively as a playback device. Do not send libCEC's `as`
@@ -153,7 +162,7 @@ while :; do
     continue
   fi
   echo "Listening for Samsung remote commands on $cec_device"
-  cec-client -t p -d 31 -o "Rahamin Kiosk" "$cec_device" </dev/null 2>&1 | while IFS= read -r line; do
+  run_cec_listener "$cec_device" </dev/null 2>&1 | while IFS= read -r line; do
     case "$line" in
       # libCEC 6 and 7 format key events differently. Accept both forms and
       # suppress the duplicate detail/canonical pair emitted for each press.

@@ -177,6 +177,102 @@ def badge_expression(origin, text):
           button.style.setProperty('font-size', 'clamp(15px, .7vw, 24px)', 'important');
         });
       }
+      const panel = document.getElementById('tvControlPanel');
+      if (controls && panel && panel.dataset.kioskFocusStyle !== '2') {
+        panel.dataset.kioskFocusStyle = '2';
+        let marked = null, saved = [];
+        const selected = document.createElement('div');
+        selected.id='kiosk-panel-selection';
+        Object.assign(selected.style,{color:'#ffdd75',font:'700 clamp(13px,1vw,23px) system-ui',
+            margin:'4px 0 9px',lineHeight:'1.2',pointerEvents:'none'});
+        panel.insertBefore(selected,panel.firstChild);
+        const names={controlClose:'Close',tvPageSelect:'Page',tvBrightness:'Map brightness',
+            tvCycle:'Cycle time',refreshNow:'Refresh now',controlReset:'Use configured defaults'};
+        const fields = ['outline', 'outline-offset', 'box-shadow'];
+        function markFocus() {
+          const focused = document.activeElement;
+          const next = !panel.hidden && panel.contains(focused) ? focused : null;
+          selected.textContent = next ? 'Selected: ' + (names[next.id] || 'Control') : '';
+          selected.hidden = !next;
+          if (next !== marked && marked) fields.forEach(function(name, i) {
+            if (saved[i][0]) marked.style.setProperty(name, saved[i][0], saved[i][1]);
+            else marked.style.removeProperty(name);
+          });
+          if (next !== marked) {
+            marked = next;
+            saved = marked ? fields.map(function(name) {
+              return [marked.style.getPropertyValue(name), marked.style.getPropertyPriority(name)];
+            }) : [];
+          }
+          if (!marked) return;
+          marked.style.setProperty('outline', '3px solid #ffdd75', 'important');
+          marked.style.setProperty('outline-offset', '2px', 'important');
+          marked.style.setProperty('box-shadow', '0 0 0 4px #1b1c23', 'important');
+        }
+        panel.addEventListener('focusin', markFocus);
+        panel.addEventListener('focusout', function() {requestAnimationFrame(markFocus);});
+        new MutationObserver(markFocus).observe(panel, {attributes:true, attributeFilter:['hidden']});
+        markFocus();
+        setInterval(markFocus, 180);
+      }
+      if (controls && panel && !panel.dataset.kioskArrowCapture) {
+        panel.dataset.kioskArrowCapture = '1';
+        const move = function(event) {
+          if (panel.hidden) return;
+          const byCode = {37:'left',38:'up',39:'right',40:'down',13:'enter'};
+          const dir = byCode[event.keyCode || event.which] ||
+              String(event.key || event.code || '').toLowerCase().replace(/^arrow/,'');
+          const options = Array.from(panel.querySelectorAll('select,input,button')).filter(
+              function(e){return !e.disabled && !e.hidden && e.getClientRects().length;});
+          if (!options.length) return;
+          let index = options.indexOf(document.activeElement);
+          const current = index < 0 ? options[0] : options[index];
+          if (!['left','right','up','down'].includes(dir) &&
+              !(dir==='enter' && current.tagName==='SELECT')) return;
+          if (event.cancelable) event.preventDefault();
+          event.stopImmediatePropagation();
+          if (event.type !== 'keydown') return;
+          if (dir==='up' || dir==='down') {
+            if(event.repeat)return;
+            const delta=dir==='down'?1:-1, now=Date.now();
+            if(panel.dataset.kioskMoveDirection===String(delta) && now-Number(panel.dataset.kioskMoveAt||0)<420)return;
+            panel.dataset.kioskMoveDirection=String(delta);panel.dataset.kioskMoveAt=String(now);
+            if(index<0)index=dir==='down'?-1:0;
+            options[Math.max(0,Math.min(options.length-1,index+delta))].focus({preventScroll:true});
+            return;
+          }
+          if (dir==='enter') {
+            current.dispatchEvent(new Event('change',{bubbles:true}));
+          } else {
+            const delta=dir==='right'?1:-1;
+            if(current.tagName==='SELECT' && current.options.length){
+              current.selectedIndex=(current.selectedIndex+delta+current.options.length)%%current.options.length;
+            } else if(current.matches('input[type=range]')){
+              if(delta>0)current.stepUp();else current.stepDown();
+              current.dispatchEvent(new Event('input',{bubbles:true}));
+              current.dispatchEvent(new Event('change',{bubbles:true}));
+            }
+          }
+        };
+        window.addEventListener('keydown',move,true);
+        window.addEventListener('keyup',move,true);
+      }
+      if (controls && panel && !panel.dataset.kioskCloseGuard) {
+        panel.dataset.kioskCloseGuard = '1';
+        const close = document.getElementById('controlClose');
+        if (close) close.addEventListener('click', function(){
+          panel.dataset.kioskClosedAt = String(Date.now());
+        }, true);
+        const guard = function(e){
+          const code = e.keyCode || e.which;
+          if (!panel.hidden || (code !== 13 && String(e.key).toLowerCase() !== 'enter')) return;
+          if (!e.repeat && Date.now()-Number(panel.dataset.kioskClosedAt||0)>=1100) return;
+          if (e.cancelable) e.preventDefault();
+          e.stopImmediatePropagation();
+        };
+        window.addEventListener('keydown',guard,true);
+        window.addEventListener('keyup',guard,true);
+      }
       const rect = controls && controls.getBoundingClientRect();
       const edge = rect && rect.width > 0 ? rect.bottom : 0;
       badge.style.top = (edge > 0 && edge < window.innerHeight / 3 ? Math.ceil(edge) + 8 : 12) + 'px';
