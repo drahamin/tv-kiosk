@@ -85,6 +85,23 @@ panel_action() {
 }
 
 send_action() {
+  # With the verified secondary HDMI input, don't send a Wayland key or
+  # rotate the primary playlist when the dashboard panel is closed.
+  case "$KIOSK_VARIANT" in
+    rahamin|auto)
+      if [ -n "$KIOSK_PANEL_CEC_DEVICE" ] && [ "${cec_device:-}" = "$KIOSK_PANEL_CEC_DEVICE" ]; then
+        case "$1" in
+          select) panel_action select_or_open || : ;;
+          up) panel_action previous_control || : ;;
+          down) panel_action next_control || : ;;
+          previous_page) panel_action decrease || : ;;
+          next_page) panel_action increase || : ;;
+          toggle_panel) panel_action toggle || : ;;
+        esac
+        return 0
+      fi
+      ;;
+  esac
   case "$1" in
     close_panel|toggle_panel)
       if ! panel_action "${1%_panel}" && [ "$1" = close_panel ] && [ "$KIOSK_VARIANT" = baiamonte ]; then

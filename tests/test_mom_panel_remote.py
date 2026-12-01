@@ -110,8 +110,6 @@ send_action next_page
                 self.assertEqual(result.stdout.splitlines(), [
                     "panel increase",
                     "fallback --user kill --kill-whom=main --signal=SIGUSR1 tv-kiosk-browser.service",
-                    "key -P Return -p Return", "key -P up -p up",
-                    "fallback --user kill --kill-whom=main --signal=SIGUSR1 tv-kiosk-browser.service",
                     "fallback --user kill --kill-whom=main --signal=SIGUSR1 tv-kiosk-browser.service",
                 ])
 
