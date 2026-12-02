@@ -145,6 +145,7 @@ class MomDisplayReleaseTests(unittest.TestCase):
             patch.object(controller, "KIOSK_VARIANT", "mom"),
             patch.object(controller, "running", True),
             patch.object(controller, "BOOT_MIN_SECONDS", 0),
+            patch.object(controller.HdmiPictureRecovery, "tick"),
             patch.object(controller, "load_config", return_value=conf),
             patch.object(controller, "configure_audio"),
             patch.object(controller, "dual_hdmi_capable", return_value=True),

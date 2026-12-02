@@ -305,3 +305,33 @@ local status alone is not enough. To opt out, disable and stop
 - Test one matching kiosk before installing anywhere else. Confirm physical
   buttons as well as browser behavior. Keep any known-good route or image in
   place until the pilot is verified.
+
+### HDMI and remote diagnostics
+
+Kiosk Admin's **HDMI & Remote** card shows each HDMI connector's real TV
+handshake and current (not preferred) mode, the last CEC adapter reported by
+the listener, the last mapped button with UTC time, and the last reconnect.
+It does not save remote keyboard input. This information stays behind the
+existing Admin sign-in.
+
+On Chromium kiosks, if the TV forwards the color keys over HDMI-CEC:
+
+- **Blue** opens **HDMI & Remote** over the configured local dashboard.
+- **Yellow** opens **Local Pi** (uptime, temperature, memory, storage, version).
+- **Back** closes the status card without changing pages. If no card is open,
+  Back closes the regular dashboard panel when the TV forwards it.
+- To run the existing protected updater from the Local Pi card: **Yellow →
+  OK → Right**. OK alone only arms the confirmation. Right must be pressed
+  within 12 seconds, and Back cancels. This requests the usual GitHub update
+  without skipping its fast-forward or local-change checks.
+
+The original Pi Zero's Cog browser and pages outside the configured private
+dashboard origins do not support the TV overlay; use authenticated Admin.
+Some Samsung models keep their color buttons on the TV instead of forwarding
+them. Home, Power and Volume still belong to the TV.
+
+Picture recovery acts only after a previously observed, assigned connector
+loses and regains a stable HDMI handshake. If its compositor mode is missing,
+the kiosk asks for that port's preferred mode and reasserts fullscreen on its
+own window; it does not restart or disable the other display, send CEC wake or
+input-switch commands, or force a mode on an unwired port.

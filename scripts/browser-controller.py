@@ -721,6 +721,130 @@ def configure_dual_outputs(config):
     return [primary, secondary]
 
 
+def hdmi_links():
+    """True for a real EDID, false for an observed loss, absent if unreadable."""
+    links = {}
+    for connector in DRM_CONNECTORS.glob("card*-HDMI-A-*"):
+        name = connector.name.split("-", 1)[1]
+        if name not in MOM_OUTPUTS:
+            continue
+        try:
+            status = (connector / "status").read_text().strip()
+            if status == "disconnected":
+                links[name] = False
+            elif status == "connected":
+                edid = (connector / "edid").read_bytes()
+                links[name] = (len(edid) >= 128 and edid[:8] == bytes.fromhex("00ffffffffffff00")
+                               and sum(edid[:128]) % 256 == 0)
+        except OSError:
+            continue
+    return links
+
+
+def current_hdmi_modes():
+    """Return actual current modes, not merely preferred EDID modes."""
+    try:
+        result = subprocess.run(["wlr-randr"], capture_output=True, text=True, timeout=2, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    modes, output = {}, None
+    for line in result.stdout.splitlines():
+        if line and not line[0].isspace():
+            candidate = line.split()[0]
+            output = candidate if candidate in MOM_OUTPUTS else None
+            if output:
+                modes[output] = None
+        if output and re.search(r"\([^)]+\bcurrent\b[^)]*\)|\(current\)", line):
+            match = re.search(r"(\d+x\d+) px,\s*([\d.]+) Hz", line)
+            if match:
+                modes[output] = f"{match[1]} @ {float(match[2]):g} Hz"
+    return modes
+
+
+class HdmiPictureRecovery:
+    """Recover only an assigned display after stable loss and return."""
+
+    def __init__(self, assigned=None):
+        self.assigned = dict(assigned or {})
+        self.allow_fullscreen = True
+        self.observations = {}
+        self.previous = {}
+        self.lost = set()
+        self.cooldown = {}
+        self.next_sample = 0
+        self.last_recovery = "No recovery since startup"
+        self.last_written = None
+        self.next_publish = 0
+
+    def tick(self, now):
+        if now < self.next_sample:
+            return
+        self.next_sample = now + 5
+        links = hdmi_links()
+        modes = current_hdmi_modes()
+        if not self.assigned and len([n for n, present in links.items() if present]) == 1 and modes:
+            for name, active in modes.items():
+                if active and links.get(name) is True:
+                    self.assigned = {name: DEBUG_PORT}
+                    break
+        for name, port in self.assigned.items():
+            if name not in links or modes is None:
+                self.observations.pop(name, None)
+                continue
+            value = links[name]
+            previous, count = self.observations.get(name, (None, 0))
+            count = min(2, count + 1) if previous is value else 1
+            self.observations[name] = (value, count)
+            if count < 2:
+                continue
+            prior = self.previous.get(name)
+            self.previous[name] = value
+            if value is False:
+                if prior is True:
+                    self.lost.add(name)
+                continue
+            if name not in self.lost or now < self.cooldown.get(name, 0) or name not in modes:
+                continue
+            self.lost.remove(name)
+            self.cooldown[name] = now + 60
+            recovered = True
+            if not modes[name]:
+                try:
+                    recovered = subprocess.run(
+                        ["wlr-randr", "--output", name, "--on", "--preferred"],
+                        capture_output=True, check=False, timeout=4,
+                    ).returncode == 0
+                except (OSError, subprocess.SubprocessError):
+                    recovered = False
+            if recovered and port is not None and self.allow_fullscreen:
+                try:
+                    ensure_fullscreen(port)
+                except (OSError, ValueError, RuntimeError, KeyError):
+                    pass
+            stamp = time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime())
+            self.last_recovery = f"{name}: {'reconnected' if recovered else 'recovery not applied'} · {stamp}"
+        rows = []
+        for name in MOM_OUTPUTS:
+            if name in links or modes is not None and name in modes:
+                link = "TV detected" if links.get(name) is True else "No HDMI handshake" if name in links else "Unknown"
+                mode = (modes or {}).get(name) or "No current mode"
+                rows.append(f"{name}: {link} · {mode}")
+        payload = {"ports": " | ".join(rows) or "Unavailable", "recovery": self.last_recovery}
+        if payload != self.last_written or now >= self.next_publish:
+            target = STATE_DIR / "hdmi-status.json"
+            tmp = target.with_suffix(".pending")
+            try:
+                STATE_DIR.mkdir(parents=True, exist_ok=True)
+                tmp.write_text(json.dumps(payload), encoding="utf-8")
+                tmp.replace(target)
+            except OSError:
+                pass
+            else:
+                self.last_written, self.next_publish = payload, now + 30
+
+
 def mom_physical_hdmi():
     """Forced KMS modes are not proof that a TV is connected."""
     found = set()
@@ -982,9 +1106,12 @@ def supervise_cog():
         configure_audio(config)
         fingerprint = json.dumps(config, sort_keys=True)
         process = launch_cog(config["pages"][0]["url"])
+        hdmi_recovery = HdmiPictureRecovery()
+        hdmi_recovery.allow_fullscreen = False
         print(f"Loaded Pi Zero kiosk page: {config['pages'][0]['name']}", flush=True)
         try:
             while running and process.poll() is None:
+                hdmi_recovery.tick(time.monotonic())
                 updated = resolved_config(load_config())
                 if json.dumps(updated, sort_keys=True) != fingerprint:
                     print("Pi Zero page, zoom, or audio settings changed; restarting Cog", flush=True)
@@ -1093,7 +1220,12 @@ def supervise():
             secondary_transient_errors = 0
             current_page_was_unreachable = False
             secondary_was_unreachable = secondary_waiting
+            assigned = {output["name"]: DEBUG_PORT + i for i, output in enumerate(outputs)} if dual else (
+                {selected: DEBUG_PORT} if selected else {}
+            )
+            hdmi_recovery = HdmiPictureRecovery(assigned)
             while running and process.poll() is None:
+                hdmi_recovery.tick(time.monotonic())
                 raw_config = load_config()
                 config = resolved_config(raw_config)
                 if secondary_process is not None and secondary_process.poll() is not None:

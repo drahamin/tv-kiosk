@@ -4,6 +4,16 @@ set -u
 
 KIOSK_VARIANT=${KIOSK_VARIANT:-auto}
 KIOSK_PANEL_CEC_DEVICE=${KIOSK_PANEL_CEC_DEVICE:-}
+STATE_DIR=${KIOSK_STATE_DIR:-"${HOME:-/home/kiosk}/.config/tv-kiosk"}
+
+write_status() {
+  [ -d "$STATE_DIR" ] || return 0
+  status_tmp=$(mktemp "$STATE_DIR/.cec-status.XXXXXX") || return 0
+  if printf '%s\n' "$2" > "$status_tmp"; then
+    mv -f "$status_tmp" "$STATE_DIR/$1" || :
+  fi
+  rm -f "$status_tmp"
+}
 
 find_cec_device() {
   fallback=
@@ -54,6 +64,8 @@ cec_action() {
     # If the television forwards Back, close only an open dashboard panel.
     # Home and Menu are never mapped.
     *"key pressed: exit ("*|*"key pressed: return ("*|*"key pressed: back ("*) echo close_panel ;;
+    *"key pressed: F1 (blue)"*|*"key pressed: f1 (blue)"*|*"key pressed: blue ("*|*"key pressed: F1 blue"*|*"key pressed: "*" (71)"*) echo status_hdmi ;;
+    *"key pressed: F3 (yellow)"*|*"key pressed: f3 (yellow)"*|*"key pressed: yellow ("*|*"key pressed: F3 yellow"*|*"key pressed: "*" (73)"*) echo status_pi ;;
     *"key pressed: display information ("*)
       case "$KIOSK_VARIANT" in mom|baiamonte|rahamin|auto) echo toggle_panel ;; esac
       ;;
@@ -85,7 +97,34 @@ panel_action() {
   timeout 3 python3 "${KIOSK_PANEL_HELPER:-/opt/tv-kiosk/scripts/mom-dashboard-panel.py}" "$1"
 }
 
+status_card() {
+  card_offset=0
+  case "$KIOSK_VARIANT" in
+    rahamin|auto)
+      if [ -n "$KIOSK_PANEL_CEC_DEVICE" ] && [ "${cec_device:-}" = "$KIOSK_PANEL_CEC_DEVICE" ]; then
+        card_offset=1
+      fi
+      ;;
+  esac
+  status_helper=${KIOSK_STATUS_HELPER:-/opt/tv-kiosk/scripts/hdmi-status.py}
+  [ -f "$status_helper" ] || return 1
+  timeout 3 python3 "$status_helper" "$1" "$card_offset"
+}
+
 send_action() {
+  case "$1" in
+    status_hdmi) status_card hdmi || :; return 0 ;;
+    status_pi) status_card pi || :; return 0 ;;
+    close_panel) [ ! -f "$STATE_DIR/tv-remote-card-0.json" ] && [ ! -f "$STATE_DIR/tv-remote-card-1.json" ] || {
+        status_card close && return 0
+      } ;;
+    select) [ ! -f "$STATE_DIR/tv-remote-card-0.json" ] && [ ! -f "$STATE_DIR/tv-remote-card-1.json" ] || {
+        status_card arm && return 0
+      } ;;
+    next_page) [ ! -f "$STATE_DIR/tv-remote-card-0.json" ] && [ ! -f "$STATE_DIR/tv-remote-card-1.json" ] || {
+        status_card confirm && return 0
+      } ;;
+  esac
   # With the verified secondary HDMI input, don't send a Wayland key or
   # rotate the primary playlist when the dashboard panel is closed.
   case "$KIOSK_VARIANT" in
@@ -157,16 +196,18 @@ while :; do
   # When the TV is already on this listener still receives its Anynet+ keys.
   cec_device=$(find_cec_device)
   if [ -z "$cec_device" ]; then
+    write_status cec-adapter.status ""
     echo "No HDMI-CEC adapter found; retrying in 5 seconds" >&2
     sleep 5
     continue
   fi
+  write_status cec-adapter.status "$cec_device"
   echo "Listening for Samsung remote commands on $cec_device"
   run_cec_listener "$cec_device" </dev/null 2>&1 | while IFS= read -r line; do
     case "$line" in
       # libCEC 6 and 7 format key events differently. Accept both forms and
       # suppress the duplicate detail/canonical pair emitted for each press.
-      *"key released: select ("*|*"key released: enter ("*|*"key released: display information ("*)
+      *"key released: select ("*|*"key released: enter ("*|*"key released: display information ("*|*"key released: "*" (71)"*|*"key released: "*" (73)"*|*"key released: F1 (blue)"*|*"key released: F3 (yellow)"*)
         # A fresh press after a real release should not inherit hold suppression.
         held_action=
         ;;
@@ -175,7 +216,7 @@ while :; do
         [ -n "$action" ] || continue
         now_ms=$(date +%s%3N)
         case "$action" in
-          select|toggle_panel)
+          select|toggle_panel|status_hdmi|status_pi)
             # Suppress a held center/Info key even if libCEC repeats it more
             # slowly than the standard duplicate-event window. Some TVs omit
             # release lines, so a quiet interval also resets the hold.
@@ -192,11 +233,16 @@ while :; do
         fi
         last_action=$action
         last_action_ms=$now_ms
+        case "$action" in
+          status_hdmi|status_pi) ;; # Opening a card should not erase the previous useful key.
+          *) write_status cec-button.status "$action|$(date -u '+%Y-%m-%d %H:%M:%SZ')" ;;
+        esac
         echo "$line"
         send_action "$action"
         ;;
     esac
   done
+  write_status cec-adapter.status ""
   echo "HDMI-CEC listener stopped; retrying in 3 seconds" >&2
   sleep 3
 done

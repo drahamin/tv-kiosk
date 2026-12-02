@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Private kiosk status and bounded interactions for locally paired TV remotes."""
+import json
+import os
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import urlparse
+
+ROOT = Path(__file__).resolve().parents[1]
+STATE = Path(os.environ.get("KIOSK_STATE_DIR", Path.home() / ".config" / "tv-kiosk"))
+UPDATE_WATCHER = Path("/etc/systemd/system/tv-kiosk-action.path")
+BUTTONS = {
+    "close_panel": "Back", "toggle_panel": "Info", "select": "OK",
+    "up": "Up", "down": "Down", "previous_page": "Left / Previous",
+    "next_page": "Right / Next", "play_pause": "Play / Pause",
+    "zoom_in": "Zoom in", "zoom_out": "Zoom out", "zoom_reset": "Reset zoom",
+}
+TTL = 35
+ARM_MAX = 12
+
+
+def read_data(path, limit=2048):
+    with path.open(encoding="utf-8") as source:
+        return source.read(limit)
+
+
+def values(state=STATE):
+    result = {"picture_ports": "Waiting for display status", "picture_recovery": "Not reported",
+              "remote_adapter": "Not reported", "remote_last_button": "No mapped button received yet"}
+    try:
+        p = state / "hdmi-status.json"
+        data = json.loads(read_data(p))
+        if time.time() - p.stat().st_mtime < 90:
+            for key in ("ports", "recovery"):
+                if isinstance(data.get(key), str):
+                    result["picture_" + key] = data[key][:240]
+        else:
+            result["picture_ports"] = "Display status is stale"
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        device = read_data(state / "cec-adapter.status").strip()
+        if re.fullmatch(r"/dev/cec[0-9]{1,3}", device):
+            result["remote_adapter"] = device
+    except (OSError, ValueError):
+        pass
+    try:
+        key, stamp = read_data(state / "cec-button.status").strip().split("|", 1)
+        if key in BUTTONS and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}Z", stamp):
+            result["remote_last_button"] = f"{BUTTONS[key]} · {stamp}"
+    except (OSError, ValueError):
+        pass
+    return result
+
+
+def measured(path, convert, fallback="Unavailable"):
+    try:
+        return convert(read_data(Path(path), 8192))
+    except (OSError, ValueError, TypeError, KeyError, IndexError):
+        return fallback
+
+
+def pi_rows():
+    def memory(s):
+        fields = dict((k, int(v)) for k, v in re.findall(r"^(MemTotal|MemAvailable):\s*(\d+)", s, re.M))
+        return f"{(fields['MemTotal']-fields['MemAvailable'])//1024} / {fields['MemTotal']//1024} MB used"
+    disk = shutil.disk_usage("/")
+    try:
+        version = subprocess.run(
+            ["git", "-c", "safe.directory=/opt/tv-kiosk", "-C", "/opt/tv-kiosk", "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=2, check=False,
+        ).stdout.strip()
+        if not re.fullmatch(r"[a-f0-9]{7,40}", version):
+            version = "Unavailable"
+    except (OSError, subprocess.SubprocessError):
+        version = "Unavailable"
+    return [
+        ("Uptime", measured("/proc/uptime", lambda s: f"{int(float(s.split()[0]))//3600} h {int(float(s.split()[0]))//60%60} min")),
+        ("CPU temperature", measured("/sys/class/thermal/thermal_zone0/temp", lambda s: f"{int(s)/1000:.1f} °C")),
+        ("Memory", measured("/proc/meminfo", memory)),
+        ("Storage free", f"{disk.free / 2**30:.1f} GB"),
+        ("Installed version", version),
+    ]
+
+
+def atomic_write(path, payload, *, no_replace=False):
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".status-", mode="w", encoding="utf-8", delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            f.write(payload)
+            f.flush()
+            if no_replace:
+                os.link(tmp, path)
+            else:
+                os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def show_expression(origin, title, rows, hint, close=False, require=False):
+    return """(() => {
+      if (location.origin !== %s || document.visibilityState !== 'visible' || !document.body ||
+          /^\\/(?:admin|setup|login|auth)(?:\\/|$)/.test(location.pathname)) return false;
+      const id = 'rahamin-local-status-card';
+      let card=document.getElementById(id);
+      if (%s) { if (!card) return false; card.remove(); return true; }
+      if (%s && !card) return false;
+      if (!card) {
+        card=document.createElement('aside'); card.id=id; card.setAttribute('role','status');
+        Object.assign(card.style,{position:'fixed',zIndex:'2147483647',right:'3vw',top:'10vh',
+          width:'min(45vw,840px)',maxHeight:'75vh',overflow:'auto',padding:'clamp(16px,2.3vw,55px)',
+          background:'#10212a',color:'#fff',border:'2px solid #ebc771',borderRadius:'12px',
+          boxShadow:'0 12px 50px #000a',font:'clamp(16px,1.25vw,34px) system-ui',textAlign:'left'});
+        document.body.appendChild(card);
+      }
+      card.replaceChildren();
+      const header=document.createElement('h2'); header.textContent=%s;
+      header.style.margin='0 0 .65em'; card.appendChild(header);
+      for (const [label,value] of %s) {
+        const line=document.createElement('div'), key=document.createElement('strong');
+        key.textContent=label+': '; line.appendChild(key); line.appendChild(document.createTextNode(value));
+        line.style.marginBottom='.4em'; card.appendChild(line);
+      }
+      const tip=document.createElement('p'); tip.textContent=%s; tip.style.color='#ebc771';
+      tip.style.margin='1em 0 0'; card.appendChild(tip);
+      clearTimeout(card.kioskStatusTimer); card.kioskStatusTimer=setTimeout(()=>card.remove(),35000);
+      return true;
+    })()""" % tuple(json.dumps(x, ensure_ascii=True) for x in (origin, close, require, title, rows, hint))
+
+
+def card_action(action, offset, runtime, state=STATE, now=None):
+    """The local CEC listener can request a fixed update only with two different remote buttons."""
+    port = runtime["DEBUG_PORT"] + offset
+    try:
+        config = runtime["load_config"]()
+        configured = [p["url"] for p in config.get("pages", [])]
+        if config.get("secondary_display_enabled"):
+            configured.append(config["secondary_display_url"])
+        allowed = {runtime["dashboard_origin"](u) for u in configured}
+        if "http://127.0.0.1:18101" in allowed:
+            allowed.add("http://192.168.0.10:8101")
+        allowed.discard(None)
+        targets = [p for p in runtime["devtools"]("/json/list", port=port, timeout=0.5) if p.get("type") == "page"]
+        if len(targets) != 1:
+            return False
+        target = targets[0]
+        origin = runtime["dashboard_origin"](target.get("url"))
+        ws = urlparse(target.get("webSocketDebuggerUrl", ""))
+        tab = target.get("id")
+        if (not origin or origin not in allowed or not isinstance(tab, str) or
+                ws.scheme != "ws" or ws.netloc != f"127.0.0.1:{port}" or
+                ws.path != f"/devtools/page/{tab}" or ws.query or ws.fragment):
+            return False
+        now = time.monotonic() if now is None else now
+        marker = state / f"tv-remote-card-{offset}.json"
+
+        def show(title="", rows=(), hint="", close=False, require=False):
+            expr = show_expression(origin, title, rows, hint, close, require)
+            reply = runtime["websocket_command"](ws.geturl(), "Runtime.evaluate",
+                {"expression": expr, "returnByValue": True}, timeout=0.5)
+            return reply.get("result", {}).get("value") is True
+
+        if action == "close":
+            marker.unlink(missing_ok=True)
+            return show(close=True)
+        if action in ("hdmi", "pi"):
+            marker.unlink(missing_ok=True)
+            if action == "hdmi":
+                v = values(state)
+                rows = [("HDMI ports", v["picture_ports"]), ("CEC adapter", v["remote_adapter"]),
+                        ("Last mapped button", v["remote_last_button"]), ("Picture recovery", v["picture_recovery"])]
+                if show("HDMI & Remote", rows, "Back closes this card."):
+                    atomic_write(marker, json.dumps({"tab": tab, "url": target.get("url"), "opened": now, "kind": "hdmi"}))
+                    return True
+                return False
+            if show("Local Pi", pi_rows(), "OK prepares Force Update. Back closes this card."):
+                atomic_write(marker, json.dumps({"tab": tab, "url": target.get("url"), "opened": now, "kind": "pi"}))
+                return True
+            return False
+        if action not in ("arm", "confirm"):
+            return False
+        try:
+            card = json.loads(read_data(marker))
+        except (OSError, ValueError):
+            return False
+        if (card.get("tab") != tab or card.get("url") != target.get("url") or
+                not 0 <= now-card.get("opened", -1000) < TTL):
+            marker.unlink(missing_ok=True)
+            return False
+        if card.get("kind") != "pi":
+            return False
+        if not UPDATE_WATCHER.is_file():
+            return show("Local Pi", pi_rows(), "Force Update is unavailable on this kiosk. Back closes.")
+        armed = card.get("armed")
+        if action == "arm":
+            if show("Confirm Force Update", pi_rows(),
+                    "Updates may interrupt the display. Press Right within 12 seconds to confirm. Back cancels.", require=True):
+                card.update(armed=now, opened=now)
+                atomic_write(marker, json.dumps(card))
+                return True
+            marker.unlink(missing_ok=True)
+            return False
+        if armed is None or not 0 <= now-armed <= ARM_MAX:
+            return show("Local Pi", pi_rows(), "Confirmation expired. OK prepares Force Update; Back closes.", require=True) if armed is not None else False
+        if not show("Local Pi", pi_rows(), "Checking for updates. Back closes this card.", require=True):
+            return False
+        marker.unlink(missing_ok=True)
+        try:
+            atomic_write(state / "action-request", "force-update\n", no_replace=True)
+        except OSError:
+            show("Local Pi", pi_rows(), "Update was not queued. Use Admin to check. Back closes.")
+        return True
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
+        return False
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3 or sys.argv[2] not in ("0", "1"):
+        raise SystemExit(1)
+    runtime = runpy.run_path(str(Path(__file__).with_name("browser-controller.py")))
+    raise SystemExit(0 if card_action(sys.argv[1], int(sys.argv[2]), runtime) else 1)
