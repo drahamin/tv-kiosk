@@ -43,13 +43,14 @@ done
 """
         result = subprocess.run(["/bin/sh", "-c", "KIOSK_VARIANT=mom\n" + shell], capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout.splitlines(), [
+            "panel-action close", "panel-action close", "panel-action close",
             "panel-action toggle",
             "existing-keys -M ctrl -P minus -p minus -m ctrl",
             "panel-action previous_control",
             "existing-keys -M ctrl -P minus -p minus -m ctrl",
         ])
 
-    def test_baiamonte_preserves_menu_back_and_uses_center_select(self):
+    def test_baiamonte_preserves_tv_menu_and_routes_back_and_select(self):
         launcher = (ROOT / "scripts" / "rahamin-kiosk-remote").read_text()
         funcs = launcher.split('echo "Rahamin Kiosk Samsung remote listener starting"', 1)[0]
         shell = funcs + """
@@ -69,7 +70,7 @@ done
 """
         result = subprocess.run(["/bin/sh", "-c", "KIOSK_VARIANT=baiamonte\n" + shell], capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout.splitlines(), [
-            "panel-action previous_control",
+            "panel-action close", "panel-action previous_control",
             "panel-action next_control", "panel-action decrease", "panel-action increase",
             "panel-action select_or_open",
         ])
@@ -108,10 +109,60 @@ send_action next_page
                     capture_output=True, text=True, check=True,
                 )
                 self.assertEqual(result.stdout.splitlines(), [
-                    "panel increase",
+                    "panel increase", "panel close",
                     "fallback --user kill --kill-whom=main --signal=SIGUSR1 tv-kiosk-browser.service",
                     "fallback --user kill --kill-whom=main --signal=SIGUSR1 tv-kiosk-browser.service",
                 ])
+
+    @unittest.skipUnless(shutil.which("node"), "node is required for DOM behavior test")
+    def test_back_and_x_close_without_reopening_from_queued_center_or_info(self):
+        port = panel.DEBUG_PORT
+        with (
+            patch.object(panel, "KIOSK_VARIANT", "mom"),
+            patch.object(panel, "devtools", side_effect=lambda *a, **kw: [self.target(port)] if kw["port"] == port else []),
+            patch.object(panel, "websocket_command", return_value={"result": {"value": True}}) as command,
+        ):
+            expressions = {}
+            for key in ("close", "toggle", "select_or_open"):
+                self.assertTrue(panel.mom_panel_action(key))
+                expressions[key] = command.call_args.args[2]["expression"]
+
+        script = "const actions=" + json.dumps(expressions) + ";"
+        script += """
+const assert = require('node:assert/strict');
+const location = {origin:'http://127.0.0.1:18101', pathname:'/'};
+let now = 2000;
+Date.now = () => now;
+const panel = {
+    hidden:false,
+    dataset:{},
+    querySelectorAll:() => [close]
+};
+const close = {id:'controlClose', tagName:'BUTTON', getClientRects:() => [1],
+    click:() => {panel.hidden=true;}};
+const controls = {tvControlPanel:panel, controlClose:close,
+    controlToggle:{click:() => {panel.hidden=!panel.hidden;}}};
+const document = {title:'Tenuta Baiamonte Live', visibilityState:'visible',
+    activeElement:close, getElementById:id => controls[id]};
+const act = (name) => eval(actions[name]);
+assert.equal(act('close'),true);
+assert.equal(act('close'),false);
+now += 450;
+assert.equal(act('toggle'),true);
+assert.equal(act('select_or_open'),true);
+assert.equal(panel.hidden,true);
+now += 700;
+assert.equal(act('select_or_open'),true);
+assert.equal(panel.hidden,false);
+now += 1600;
+assert.equal(act('select_or_open'),true); // center on focused X
+assert.equal(panel.hidden,true);
+now += 500;
+assert.equal(act('select_or_open'),true);
+assert.equal(act('toggle'),true);
+assert.equal(panel.hidden,true);
+"""
+        subprocess.run(["node", "-"], input=script, text=True, check=True)
 
     def test_rahamin_requires_the_enabled_exact_private_secondary(self):
         approved = panel.BAIAMONTE_TV_ORIGIN
@@ -257,7 +308,7 @@ send_action next_page
             with self.subTest(action=action, origin=origin, title=title, visible=visible, initially_hidden=initially_hidden):
                 port = panel.DEBUG_PORT
                 def command(_url, _method, params, *, timeout):
-                    expected_button = "controlToggle" if action == "toggle" else "controlClose"
+                    expected_button = "controlToggle" if action == "toggle" and initially_hidden else "controlClose"
                     state = {
                         "location": {"origin": origin, "pathname": "/"},
                         "title": title, "visibility": "visible" if visible else "hidden",

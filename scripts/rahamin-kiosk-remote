@@ -51,8 +51,9 @@ send_control_key() {
 
 cec_action() {
   case "$1" in
-    # Back/Return, Menu and Home belong to the television. Info remains
-    # optional, with center Select/OK as the main dashboard entry.
+    # If the television forwards Back, close only an open dashboard panel.
+    # Home and Menu are never mapped.
+    *"key pressed: exit ("*|*"key pressed: return ("*|*"key pressed: back ("*) echo close_panel ;;
     *"key pressed: display information ("*)
       case "$KIOSK_VARIANT" in mom|baiamonte|rahamin|auto) echo toggle_panel ;; esac
       ;;
@@ -97,6 +98,7 @@ send_action() {
           previous_page) panel_action decrease || : ;;
           next_page) panel_action increase || : ;;
           toggle_panel) panel_action toggle || : ;;
+          close_panel) panel_action close || : ;;
         esac
         return 0
       fi
@@ -104,9 +106,7 @@ send_action() {
   esac
   case "$1" in
     close_panel|toggle_panel)
-      if ! panel_action "${1%_panel}" && [ "$1" = close_panel ] && [ "$KIOSK_VARIANT" = baiamonte ]; then
-        send_key Escape
-      fi
+      panel_action "${1%_panel}" || :
       ;;
     up)
       panel_action previous_control || send_key up
@@ -166,10 +166,27 @@ while :; do
     case "$line" in
       # libCEC 6 and 7 format key events differently. Accept both forms and
       # suppress the duplicate detail/canonical pair emitted for each press.
+      *"key released: select ("*|*"key released: enter ("*|*"key released: display information ("*)
+        # A fresh press after a real release should not inherit hold suppression.
+        held_action=
+        ;;
       *"key pressed:"*)
         action=$(cec_action "$line")
         [ -n "$action" ] || continue
         now_ms=$(date +%s%3N)
+        case "$action" in
+          select|toggle_panel)
+            # Suppress a held center/Info key even if libCEC repeats it more
+            # slowly than the standard duplicate-event window. Some TVs omit
+            # release lines, so a quiet interval also resets the hold.
+            if [ "${held_action:-}" = "$action" ] && [ $((now_ms - ${held_action_ms:-0})) -lt 1600 ]; then
+              held_action_ms=$now_ms
+              continue
+            fi
+            held_action=$action
+            held_action_ms=$now_ms
+            ;;
+        esac
         if [ "${last_action:-}" = "$action" ] && [ $((now_ms - ${last_action_ms:-0})) -lt 350 ]; then
           continue
         fi
