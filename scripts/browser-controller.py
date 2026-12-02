@@ -1320,7 +1320,15 @@ def supervise():
                     else:
                         secondary_transient_errors = 0
                     next_transient_error_check = now + TRANSIENT_ERROR_CHECK_SECONDS
-                if requested_step and len(config["pages"]) > 1:
+                if requested_step == "home":
+                    requested_step = 0
+                    current = 0
+                    tab_id = show_page(config["pages"][0]["url"], tab_id, preserve_app_window=dual)
+                    primary_transient_errors = 0
+                    next_transient_error_check = time.monotonic() + TRANSIENT_ERROR_CHECK_SECONDS
+                    next_rotation = (time.monotonic() + config["rotation_seconds"]
+                                     if len(config["pages"]) > 1 else float("inf"))
+                elif requested_step and len(config["pages"]) > 1:
                     step = requested_step
                     requested_step = 0
                     current = (current + step) % len(config["pages"])
@@ -1373,4 +1381,5 @@ if __name__ == "__main__":
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGUSR1, request_page(1))
     signal.signal(signal.SIGUSR2, request_page(-1))
+    signal.signal(signal.SIGURG, request_page("home"))
     supervise()

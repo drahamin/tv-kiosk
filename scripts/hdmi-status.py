@@ -135,7 +135,7 @@ def show_expression(origin, title, rows, hint, close=False, require=False):
 
 
 def card_action(action, offset, runtime, state=STATE, now=None):
-    """The local CEC listener can request a fixed update only with two different remote buttons."""
+    """The local CEC listener requests only a selected fixed action after explicit confirmation."""
     port = runtime["DEBUG_PORT"] + offset
     try:
         config = runtime["load_config"]()
@@ -166,24 +166,44 @@ def card_action(action, offset, runtime, state=STATE, now=None):
                 {"expression": expr, "returnByValue": True}, timeout=0.5)
             return reply.get("result", {}).get("value") is True
 
-        if action == "close":
+        actions = {"force-update": "Force Update", "reboot": "Reboot Pi"}
+
+        def write_card(kind, **extra):
+            atomic_write(marker, json.dumps({"tab": tab, "url": target.get("url"),
+                                              "opened": now, "kind": kind, **extra}))
+
+        def show_menu(selected, hint="Up: Force Update · Down: Reboot · OK: select · Back: close", require=False):
+            return show("Update & Reboot",
+                        [(label, "Selected" if key == selected else "") for key, label in actions.items()],
+                        hint, require=require)
+
+        if action in ("close", "home"):
             marker.unlink(missing_ok=True)
-            return show(close=True)
-        if action in ("hdmi", "pi"):
+            closed = show(close=True)
+            if action == "close":
+                return closed
+            if offset != 1:
+                return closed
+            # Only the verified secondary adapter reaches this path.
+            expr = "location.origin === " + json.dumps(origin) + " && document.visibilityState === 'visible' && (setTimeout(()=>location.reload(),0),true)"
+            reply = runtime["websocket_command"](ws.geturl(), "Runtime.evaluate",
+                {"expression": expr, "returnByValue": True}, timeout=0.5)
+            return reply.get("result", {}).get("value") is True
+        if action in ("hdmi", "pi", "menu"):
             marker.unlink(missing_ok=True)
             if action == "hdmi":
                 v = values(state)
                 rows = [("HDMI ports", v["picture_ports"]), ("CEC adapter", v["remote_adapter"]),
                         ("Last mapped button", v["remote_last_button"]), ("Picture recovery", v["picture_recovery"])]
-                if show("HDMI & Remote", rows, "Back closes this card."):
-                    atomic_write(marker, json.dumps({"tab": tab, "url": target.get("url"), "opened": now, "kind": "hdmi"}))
-                    return True
-                return False
-            if show("Local Pi", pi_rows(), "OK prepares Force Update. Back closes this card."):
-                atomic_write(marker, json.dumps({"tab": tab, "url": target.get("url"), "opened": now, "kind": "pi"}))
-                return True
-            return False
-        if action not in ("arm", "confirm"):
+                shown = show("HDMI & Remote", rows, "Right opens Local Pi. Back closes this card.")
+            elif action == "pi":
+                shown = show("Local Pi", pi_rows(), "Back closes this card.")
+            else:
+                shown = show_menu("force-update")
+            if shown:
+                write_card(action)
+            return shown
+        if action not in ("arm", "confirm", "pick_update", "pick_reboot"):
             return False
         try:
             card = json.loads(read_data(marker))
@@ -193,28 +213,46 @@ def card_action(action, offset, runtime, state=STATE, now=None):
                 not 0 <= now-card.get("opened", -1000) < TTL):
             marker.unlink(missing_ok=True)
             return False
-        if card.get("kind") != "pi":
-            return False
-        if not UPDATE_WATCHER.is_file():
-            return show("Local Pi", pi_rows(), "Force Update is unavailable on this kiosk. Back closes.")
-        armed = card.get("armed")
-        if action == "arm":
-            if show("Confirm Force Update", pi_rows(),
-                    "Updates may interrupt the display. Press Right within 12 seconds to confirm. Back cancels.", require=True):
-                card.update(armed=now, opened=now)
-                atomic_write(marker, json.dumps(card))
+        if card.get("kind") == "hdmi" and action == "confirm":
+            if show("Local Pi", pi_rows(), "Back closes this card.", require=True):
+                write_card("pi")
                 return True
             marker.unlink(missing_ok=True)
             return False
+        if card.get("kind") != "menu":
+            return False
+        selected = card.get("selected", "force-update")
+        if selected not in actions:
+            return False
+        if action in ("pick_update", "pick_reboot"):
+            selected = "force-update" if action == "pick_update" else "reboot"
+            if show_menu(selected, require=True):
+                write_card("menu", selected=selected)
+                return True
+            return False
+        if not UPDATE_WATCHER.is_file():
+            return show_menu(selected, "System actions are unavailable on this kiosk. Back closes.", require=True)
+        if action == "arm":
+            where = "This will restart the Pi and briefly blank the display." if selected == "reboot" else "An update may briefly interrupt the display."
+            if show("Confirm " + actions[selected], [],
+                    where + " Press Right within 12 seconds to confirm. Back cancels.", require=True):
+                write_card("menu", selected=selected, armed=now)
+                return True
+            marker.unlink(missing_ok=True)
+            return False
+        armed = card.get("armed")
         if armed is None or not 0 <= now-armed <= ARM_MAX:
-            return show("Local Pi", pi_rows(), "Confirmation expired. OK prepares Force Update; Back closes.", require=True) if armed is not None else False
-        if not show("Local Pi", pi_rows(), "Checking for updates. Back closes this card.", require=True):
+            if show_menu(selected, "Press OK first, then Right to confirm. Back closes.", require=True):
+                write_card("menu", selected=selected)
+                return True
+            return False
+        if not show("Update & Reboot", [], "Submitting " + actions[selected] + "…", require=True):
             return False
         marker.unlink(missing_ok=True)
         try:
-            atomic_write(state / "action-request", "force-update\n", no_replace=True)
+            atomic_write(state / "action-request", selected + "\n", no_replace=True)
         except OSError:
-            show("Local Pi", pi_rows(), "Update was not queued. Use Admin to check. Back closes.")
+            show("Update & Reboot", [], "Action was not queued. Use Admin to check. Back closes.")
         return True
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
         return False

@@ -316,14 +316,16 @@ existing Admin sign-in.
 
 On Chromium kiosks, if the TV forwards the color keys over HDMI-CEC:
 
-- **Blue** opens **HDMI & Remote** over the configured local dashboard.
+- **Red** returns to the kiosk home page, not Samsung Home.
+- **Green** opens **Update & Reboot**. Up selects Force Update; Down selects
+  Reboot. Press **OK**, then **Right** within 12 seconds to confirm.
+  Back cancels. This uses the existing protected actions and does not bypass
+  the updater's fast-forward or local-change checks.
 - **Yellow** opens **Local Pi** (uptime, temperature, memory, storage, version).
-- **Back** closes the status card without changing pages. If no card is open,
+  If the Samsung does not forward Yellow, open Blue and press **Right**.
+- **Blue** opens **HDMI & Remote** over the configured local dashboard.
+- **Back** closes any status card without changing pages. If no card is open,
   Back closes the regular dashboard panel when the TV forwards it.
-- To run the existing protected updater from the Local Pi card: **Yellow →
-  OK → Right**. OK alone only arms the confirmation. Right must be pressed
-  within 12 seconds, and Back cancels. This requests the usual GitHub update
-  without skipping its fast-forward or local-change checks.
 
 The original Pi Zero's Cog browser and pages outside the configured private
 dashboard origins do not support the TV overlay; use authenticated Admin.

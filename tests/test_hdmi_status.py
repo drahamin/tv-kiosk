@@ -1,6 +1,5 @@
 import importlib.util
 import json
-import os
 import subprocess
 import tempfile
 import unittest
@@ -49,36 +48,55 @@ class StatusTests(unittest.TestCase):
         self.assertFalse((self.state / "tv-remote-card-0.json").exists())
         self.assertFalse((self.state / "action-request").exists())
 
-    def test_yellow_ok_right_requires_gesture_and_pending_request_is_not_overwritten(self):
+    def test_right_from_blue_falls_back_to_pi_without_arming_update(self):
+        self.assertTrue(self.act("hdmi"))
+        self.assertTrue(self.act("confirm", 11))
+        self.assertIn("Local Pi", self.call.call_args.args[2]["expression"])
+        self.assertFalse(self.act("confirm", 12))
+        self.assertFalse((self.state / "action-request").exists())
+
+    def test_green_requires_separate_confirmation_for_fixed_system_actions(self):
         request = self.state / "action-request"
         self.assertFalse(self.act("confirm"))
         self.assertTrue(self.act("pi"))
-        self.assertFalse(self.act("confirm"))
-        self.assertTrue(self.act("arm", 11))
+        self.assertFalse(self.act("arm", 11))
+        self.assertFalse(request.exists())
+        self.assertTrue(self.act("menu", 12))
+        self.assertIn("Update & Reboot", self.call.call_args.args[2]["expression"])
+        self.assertTrue(self.act("confirm", 13))  # Right before OK just explains the menu.
+        self.assertFalse(request.exists())
+        self.assertTrue(self.act("arm", 14))
         self.assertIn("Press Right", self.call.call_args.args[2]["expression"])
+        self.assertTrue(self.act("arm", 15))  # repeated OK does not run an update
         self.assertFalse(request.exists())
-        self.assertTrue(self.act("arm", 12))  # repeated OK does not run an update
-        self.assertFalse(request.exists())
-        self.assertTrue(self.act("confirm", 13))
+        self.assertTrue(self.act("confirm", 16))
         self.assertEqual(request.read_text(), "force-update\n")
-        self.assertFalse(self.act("confirm", 14))
+        self.assertFalse(self.act("confirm", 17))
+        request.unlink()
+        self.assertTrue(self.act("menu", 18))
+        self.assertTrue(self.act("pick_reboot", 19))
+        self.assertTrue(self.act("arm", 20))
+        self.assertIn("Confirm Reboot Pi", self.call.call_args.args[2]["expression"])
+        self.assertTrue(self.act("confirm", 21))
+        self.assertEqual(request.read_text(), "reboot\n")
         request.write_text("stop-display\n")
-        self.assertTrue(self.act("pi", 15))
-        self.assertTrue(self.act("arm", 16))
-        self.assertTrue(self.act("confirm", 17))
+        self.assertTrue(self.act("menu", 22))
+        self.assertTrue(self.act("arm", 23))
+        self.assertTrue(self.act("confirm", 24))
         self.assertEqual(request.read_text(), "stop-display\n")
 
-    def test_back_navigation_or_timeout_prevents_update(self):
-        self.assertTrue(self.act("pi"))
-        self.assertTrue(self.act("arm", 11))
-        self.assertTrue(self.act("close", 12))
-        self.assertFalse(self.act("confirm", 13))
-        self.assertTrue(self.act("pi", 14))
-        self.assertTrue(self.act("arm", 15))
+    def test_back_navigation_or_timeout_prevents_system_action(self):
+        self.assertTrue(self.act("menu"))
+        self.assertTrue(self.act("pick_reboot", 11))
+        self.assertTrue(self.act("arm", 12))
+        self.assertTrue(self.act("close", 13))
+        self.assertFalse(self.act("confirm", 14))
+        self.assertTrue(self.act("menu", 15))
+        self.assertTrue(self.act("arm", 16))
         self.assertTrue(self.act("confirm", 34))  # displays expiry, does not enqueue
         self.assertFalse((self.state / "action-request").exists())
         self.tab["url"] = self.origin + "/admin"
-        self.assertFalse(self.act("pi", 35))
+        self.assertFalse(self.act("menu", 35))
         self.tab["url"] = self.origin + "/"
         self.tab["webSocketDebuggerUrl"] = "ws://192.168.0.10:9222/devtools/page/x"
         self.assertFalse(self.act("pi", 36))
@@ -97,12 +115,31 @@ class StatusTests(unittest.TestCase):
     def test_blue_and_yellow_cec_commands_and_back_mapping(self):
         script = (ROOT/"scripts/rahamin-kiosk-remote").read_text().split('echo "Rahamin Kiosk Samsung remote listener starting"')[0]
         fixture = r'''
-for key in 'F1 (blue) (71)' 'F3 (yellow) (73)' 'exit (d)' 'home (9)' 'power (40)'; do
+for key in 'F1 (blue) (71)' 'F3 (yellow) (73)' 'F3 YELLOW (0x73)' 'F2 (red) (72)' 'F4 green (74)' 'exit (d)' 'home (9)' 'power (40)'; do
   cec_action "key pressed: $key"
 done
 '''
         r = subprocess.run(["/bin/sh","-c",script+fixture],capture_output=True,text=True,check=True)
-        self.assertEqual(r.stdout.splitlines(), ["status_hdmi","status_pi","close_panel"])
+        self.assertEqual(r.stdout.splitlines(), ["status_hdmi","status_pi","status_pi","kiosk_home","status_menu","close_panel"])
+
+    def test_red_returns_to_kiosk_home_without_issuing_tv_commands(self):
+        script = (ROOT/"scripts/rahamin-kiosk-remote").read_text().split('echo "Rahamin Kiosk Samsung remote listener starting"')[0]
+        fixture = r"""
+systemctl(){ printf 'controller %s\n' "$*"; }
+status_card(){ printf 'card %s\n' "$1"; }
+has_status_card(){ return 1; }
+KIOSK_VARIANT=rahamin
+KIOSK_PANEL_CEC_DEVICE=/dev/cec1
+cec_device=/dev/cec0
+send_action kiosk_home
+cec_device=/dev/cec1
+send_action kiosk_home
+"""
+        r = subprocess.run(["/bin/sh","-c",script+fixture],capture_output=True,text=True,check=True)
+        self.assertEqual(r.stdout.splitlines(), [
+            "controller --user kill --kill-whom=main --signal=SIGURG tv-kiosk-browser.service", "card home"
+        ])
+        self.assertIn('signal.SIGURG, request_page("home")', (ROOT/"scripts/browser-controller.py").read_text())
 
 
 class PictureRecoveryTests(unittest.TestCase):

@@ -64,8 +64,10 @@ cec_action() {
     # If the television forwards Back, close only an open dashboard panel.
     # Home and Menu are never mapped.
     *"key pressed: exit ("*|*"key pressed: return ("*|*"key pressed: back ("*) echo close_panel ;;
-    *"key pressed: F1 (blue)"*|*"key pressed: f1 (blue)"*|*"key pressed: blue ("*|*"key pressed: F1 blue"*|*"key pressed: "*" (71)"*) echo status_hdmi ;;
-    *"key pressed: F3 (yellow)"*|*"key pressed: f3 (yellow)"*|*"key pressed: yellow ("*|*"key pressed: F3 yellow"*|*"key pressed: "*" (73)"*) echo status_pi ;;
+    *"key pressed: "*[Bb][Ll][Uu][Ee]*|*"key pressed: "*" (71)"*|*"key pressed: "*" (0x71)"*) echo status_hdmi ;;
+    *"key pressed: "*[Yy][Ee][Ll][Ll][Oo][Ww]*|*"key pressed: "*" (73)"*|*"key pressed: "*" (0x73)"*) echo status_pi ;;
+    *"key pressed: "*[Rr][Ee][Dd]*|*"key pressed: "*" (72)"*|*"key pressed: "*" (0x72)"*) echo kiosk_home ;;
+    *"key pressed: "*[Gg][Rr][Ee][Ee][Nn]*|*"key pressed: "*" (74)"*|*"key pressed: "*" (0x74)"*) echo status_menu ;;
     *"key pressed: display information ("*)
       case "$KIOSK_VARIANT" in mom|baiamonte|rahamin|auto) echo toggle_panel ;; esac
       ;;
@@ -111,17 +113,36 @@ status_card() {
   timeout 3 python3 "$status_helper" "$1" "$card_offset"
 }
 
+has_status_card() {
+  [ -f "$STATE_DIR/tv-remote-card-0.json" ] || [ -f "$STATE_DIR/tv-remote-card-1.json" ]
+}
+
 send_action() {
   case "$1" in
     status_hdmi) status_card hdmi || :; return 0 ;;
     status_pi) status_card pi || :; return 0 ;;
-    close_panel) [ ! -f "$STATE_DIR/tv-remote-card-0.json" ] && [ ! -f "$STATE_DIR/tv-remote-card-1.json" ] || {
+    status_menu) status_card menu || :; return 0 ;;
+    kiosk_home)
+      case "$KIOSK_VARIANT" in
+        rahamin|auto)
+          if [ -n "$KIOSK_PANEL_CEC_DEVICE" ] && [ "${cec_device:-}" = "$KIOSK_PANEL_CEC_DEVICE" ]; then
+            status_card home || :; return 0
+          fi
+          ;;
+      esac
+      has_status_card && status_card close || :
+      systemctl --user kill --kill-whom=main --signal=SIGURG tv-kiosk-browser.service || :
+      return 0
+      ;;
+    up) has_status_card && status_card pick_update && return 0 ;;
+    down) has_status_card && status_card pick_reboot && return 0 ;;
+    close_panel) ! has_status_card || {
         status_card close && return 0
       } ;;
-    select) [ ! -f "$STATE_DIR/tv-remote-card-0.json" ] && [ ! -f "$STATE_DIR/tv-remote-card-1.json" ] || {
+    select) ! has_status_card || {
         status_card arm && return 0
       } ;;
-    next_page) [ ! -f "$STATE_DIR/tv-remote-card-0.json" ] && [ ! -f "$STATE_DIR/tv-remote-card-1.json" ] || {
+    next_page) ! has_status_card || {
         status_card confirm && return 0
       } ;;
   esac
@@ -216,7 +237,7 @@ while :; do
         [ -n "$action" ] || continue
         now_ms=$(date +%s%3N)
         case "$action" in
-          select|toggle_panel|status_hdmi|status_pi)
+          select|toggle_panel|status_hdmi|status_pi|status_menu|kiosk_home)
             # Suppress a held center/Info key even if libCEC repeats it more
             # slowly than the standard duplicate-event window. Some TVs omit
             # release lines, so a quiet interval also resets the hold.
@@ -234,7 +255,7 @@ while :; do
         last_action=$action
         last_action_ms=$now_ms
         case "$action" in
-          status_hdmi|status_pi) ;; # Opening a card should not erase the previous useful key.
+          status_hdmi|status_pi|status_menu|kiosk_home) ;; # Opening a card should not erase the previous useful key.
           *) write_status cec-button.status "$action|$(date -u '+%Y-%m-%d %H:%M:%SZ')" ;;
         esac
         echo "$line"
