@@ -115,12 +115,12 @@ class StatusTests(unittest.TestCase):
     def test_blue_and_yellow_cec_commands_and_back_mapping(self):
         script = (ROOT/"scripts/rahamin-kiosk-remote").read_text().split('echo "Rahamin Kiosk Samsung remote listener starting"')[0]
         fixture = r'''
-for key in 'F1 (blue) (71)' 'F3 (yellow) (73)' 'F3 YELLOW (0x73)' 'F2 (red) (72)' 'F4 green (74)' 'exit (d)' 'home (9)' 'power (40)'; do
+for key in 'F1 (blue) (71)' 'F4 (yellow) (74)' 'F4 YELLOW (0x74)' 'F2 (red) (72)' 'F3 green (73)' 'function (0x73)' 'function (0x74)' 'exit (d)' 'home (9)' 'power (40)'; do
   cec_action "key pressed: $key"
 done
 '''
         r = subprocess.run(["/bin/sh","-c",script+fixture],capture_output=True,text=True,check=True)
-        self.assertEqual(r.stdout.splitlines(), ["status_hdmi","status_pi","status_pi","kiosk_home","status_menu","close_panel"])
+        self.assertEqual(r.stdout.splitlines(), ["status_hdmi","status_pi","status_pi","kiosk_home","status_menu","status_menu","status_pi","close_panel"])
 
     def test_red_returns_to_kiosk_home_without_issuing_tv_commands(self):
         script = (ROOT/"scripts/rahamin-kiosk-remote").read_text().split('echo "Rahamin Kiosk Samsung remote listener starting"')[0]

@@ -65,9 +65,9 @@ cec_action() {
     # Home and Menu are never mapped.
     *"key pressed: exit ("*|*"key pressed: return ("*|*"key pressed: back ("*) echo close_panel ;;
     *"key pressed: "*[Bb][Ll][Uu][Ee]*|*"key pressed: "*" (71)"*|*"key pressed: "*" (0x71)"*) echo status_hdmi ;;
-    *"key pressed: "*[Yy][Ee][Ll][Ll][Oo][Ww]*|*"key pressed: "*" (73)"*|*"key pressed: "*" (0x73)"*) echo status_pi ;;
+    *"key pressed: "*[Yy][Ee][Ll][Ll][Oo][Ww]*|*"key pressed: "*" (74)"*|*"key pressed: "*" (0x74)"*) echo status_pi ;;
     *"key pressed: "*[Rr][Ee][Dd]*|*"key pressed: "*" (72)"*|*"key pressed: "*" (0x72)"*) echo kiosk_home ;;
-    *"key pressed: "*[Gg][Rr][Ee][Ee][Nn]*|*"key pressed: "*" (74)"*|*"key pressed: "*" (0x74)"*) echo status_menu ;;
+    *"key pressed: "*[Gg][Rr][Ee][Ee][Nn]*|*"key pressed: "*" (73)"*|*"key pressed: "*" (0x73)"*) echo status_menu ;;
     *"key pressed: display information ("*)
       case "$KIOSK_VARIANT" in mom|baiamonte|rahamin|auto) echo toggle_panel ;; esac
       ;;
@@ -228,7 +228,7 @@ while :; do
     case "$line" in
       # libCEC 6 and 7 format key events differently. Accept both forms and
       # suppress the duplicate detail/canonical pair emitted for each press.
-      *"key released: select ("*|*"key released: enter ("*|*"key released: display information ("*|*"key released: "*" (71)"*|*"key released: "*" (73)"*|*"key released: F1 (blue)"*|*"key released: F3 (yellow)"*)
+      *"key released: select ("*|*"key released: enter ("*|*"key released: display information ("*|*"key released: "*" (71)"*|*"key released: "*" (73)"*|*"key released: F1 (blue)"*|*"key released: F3 (yellow)"|*"key released: "*" (72)"*|*"key released: "*" (74)"*)
         # A fresh press after a real release should not inherit hold suppression.
         held_action=
         ;;
