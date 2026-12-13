@@ -14,6 +14,47 @@ spec.loader.exec_module(release)
 
 
 class OffsiteRecovery(unittest.TestCase):
+    def test_mom_early_reporting_without_edge(self):
+        script = (ROOT/"scripts/apply-system-config.sh").read_text()
+        early = script.split("# Older Mom images")[1].split("# Maintenance is independent")[0]
+        early = early[early.index("\n"):]
+        harness = """
+        set -eu
+        KIOSK_USER=kiosk KIOSK_UID=1001 APP_DIR=/fixture
+        nginx() { return 0; }
+        openssl() { return 0; }
+        sh() { echo edge-unavailable; return 1; }
+        install() { echo installed; }
+        systemctl() { echo "$@"; [ "$1" != is-active ]; }
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp)/"mom-cloudflare.env").write_text("fixture")
+            for variant in ("mom","rahamin"):
+                out = subprocess.check_output(["sh","-c",harness+early.replace("/etc/tv-kiosk/",tmp+"/")],
+                                              env={"KIOSK_VARIANT":variant},text=True,stderr=subprocess.PIPE)
+                if variant == "mom":
+                    self.assertIn("edge-unavailable",out)
+                    self.assertIn("start --no-block tv-kiosk-fleet.service",out)
+                    self.assertIn("KIOSK_FLEET_VARIANT=mom",(Path(tmp)/"fleet-runtime.env").read_text())
+                else:
+                    self.assertEqual(out,"")
+
+    def test_mom_reports_before_migration_even_during_outage(self):
+        agent = release.fleet
+        events = []
+        def offline(*args):
+            events.append("heartbeat")
+            raise SystemExit("offline")
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(agent.os.environ, KIOSK_FLEET_VARIANT="mom"), \
+             patch.object(agent,"STATE",Path(tmp)), patch.object(agent.os,"umask"), \
+             patch.object(agent,"identity"), patch.object(agent,"report",return_value={}), \
+             patch.object(agent.envelope,"certificate",side_effect=OSError), \
+             patch.object(agent,"check_in",side_effect=offline), \
+             patch.object(agent,"migrate_mom",side_effect=lambda: events.append("layout")):
+            with self.assertRaises(SystemExit):
+                agent.main()
+        self.assertEqual(events,["heartbeat","layout"])
+
     def test_heartbeat_survives_damaged_state_and_missing_git(self):
         agent = release.fleet
         with tempfile.TemporaryDirectory() as tmp, patch.object(agent,"STATE",Path(tmp)), patch.object(

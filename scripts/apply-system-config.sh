@@ -13,6 +13,23 @@ STATE_DIR=/var/lib/rahamin-kiosk
 if [ -r /etc/tv-kiosk/kiosk.env ]; then
   . /etc/tv-kiosk/kiosk.env
 fi
+# Older Mom images enter here directly after their first GitHub fast-forward.
+# Bring up the existing protected check-in before optional display repairs.
+if [ "${KIOSK_VARIANT:-auto}" = mom ] && [ "$KIOSK_USER" = kiosk ]; then
+  if command -v nginx >/dev/null && [ -s /etc/tv-kiosk/mom-cloudflare.env ]; then
+    sh "$APP_DIR/scripts/rahamin-kiosk-mom-edge" ||
+      echo "Mom edge unavailable; retrying during normal setup" >&2
+  fi
+  if command -v openssl >/dev/null && ! systemctl is-active --quiet tv-kiosk-fleet.timer; then
+    (
+      printf 'XDG_RUNTIME_DIR=/run/user/%s\nKIOSK_FLEET_VARIANT=mom\n' "$KIOSK_UID" > /etc/tv-kiosk/fleet-runtime.env &&
+      install -m 0644 "$APP_DIR/systemd/tv-kiosk-fleet.timer" "$APP_DIR/systemd/tv-kiosk-fleet.service" /etc/systemd/system/ &&
+      systemctl daemon-reload &&
+      systemctl enable --now tv-kiosk-fleet.timer &&
+      systemctl start --no-block tv-kiosk-fleet.service
+    ) || echo "Early reporting unavailable; retrying during normal setup" >&2
+  fi
+fi
 # Maintenance is independent of the dashboard edge and must not block updates.
 if [ "${KIOSK_VARIANT:-auto}" = mom ]; then
   KIOSK_APP_DIR="$APP_DIR" sh "$APP_DIR/scripts/apply-mom-maintenance.sh" mom ||

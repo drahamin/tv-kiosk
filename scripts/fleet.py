@@ -328,11 +328,6 @@ def identity():
 def main():
     os.umask(0o077)
     key = identity()
-    if os.getenv("KIOSK_FLEET_VARIANT") == "mom":
-        try:
-            migrate_mom()
-        except (ValueError, OSError, KeyError, TypeError, AttributeError, IndexError):
-            print("Mom layout pending")
     ack = STATE/"fleet-result.json"
     previous = state_object(ack.name)
     info = {**report(), **{k:previous[k] for k in ("ack","last_action") if k in previous}}
@@ -351,7 +346,16 @@ def main():
         info["signal"] = next((s[2:]+"%" for s in signal.splitlines() if re.fullmatch(r"\*:\d{1,3}",s)),"—")
     except (OSError,subprocess.SubprocessError):
         pass
-    job = check_in(info, key)
+    # A stalled dashboard must not prevent the first heartbeat. Conversely,
+    # keep migrating locally even when the manager is temporarily offline.
+    try:
+        job = check_in(info, key)
+    finally:
+        if os.getenv("KIOSK_FLEET_VARIANT") == "mom":
+            try:
+                migrate_mom()
+            except (ValueError, OSError, KeyError, TypeError, AttributeError, IndexError):
+                print("Mom layout pending")
     if os.environ.get("RUNTIME_DIRECTORY") == "/run/tv-kiosk-reporting":
         try:
             sites.store(Path("/run/tv-kiosk-reporting/last.json"),
