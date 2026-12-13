@@ -267,6 +267,9 @@ systemctl daemon-reload
 systemctl enable --now tv-kiosk-update.timer tv-kiosk-action.path tv-kiosk-network.path >/dev/null
 if command -v openssl >/dev/null && [ "$KIOSK_USER" = kiosk ]; then
   printf 'XDG_RUNTIME_DIR=/run/user/%s\n' "$KIOSK_UID" > /etc/tv-kiosk/fleet-runtime.env
+  if [ "${KIOSK_VARIANT:-auto}" = mom ]; then
+    printf 'KIOSK_FLEET_VARIANT=mom\n' >> /etc/tv-kiosk/fleet-runtime.env
+  fi
   for unit in tv-kiosk-fleet.timer tv-kiosk-fleet.service; do
     install -m 0644 "$APP_DIR/systemd/$unit" "/etc/systemd/system/$unit"
   done
@@ -277,6 +280,18 @@ if [ "${KIOSK_VARIANT:-auto}" = mom ]; then
   systemctl disable --now tv-kiosk-cloudconnexa.service >/dev/null 2>&1 || true
   rm -f /etc/tv-kiosk/cloudconnexa-baiamonte-dashboard.ovpn
   /usr/local/sbin/rahamin-kiosk-mom-edge
+  if [ -s /etc/tv-kiosk/display.crt ] && [ -s /etc/tv-kiosk/display.key ] &&
+     [ ! -L /etc/tv-kiosk/display.key ] && stat -c '%u:%g:%a' /etc/tv-kiosk/display.key | grep -Eq '^0:0:(400|600)$'; then
+    mtls=/etc/nginx/conf.d/tv-kiosk-mtls.conf
+    if [ ! -e "$mtls" ]; then
+      install -m 0644 "$APP_DIR/config/tv-kiosk-mtls.conf" "$mtls"
+      if nginx -t; then
+        systemctl reload nginx.service
+      else
+        mv "$mtls" "$mtls.invalid"
+      fi
+    fi
+  fi
 elif [ "${KIOSK_VARIANT:-auto}" = baiamonte ] && [ -s "$BAIAMONTE_EDGE_ENV" ]; then
   systemctl disable --now tv-kiosk-cloudconnexa.service >/dev/null 2>&1 || true
   /usr/local/sbin/rahamin-kiosk-baiamonte-edge

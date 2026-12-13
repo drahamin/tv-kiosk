@@ -25,11 +25,13 @@ for raw in source.read_text(encoding="utf-8").splitlines():
     parsed = shlex.split(value, posix=True)
     values[key.strip()] = parsed[0] if parsed else ""
 
+values["KIOSK_FLEET_ORIGIN"] = "https://kiosk-checkin.rhmproxy.com"
 routes = (
     ("MOM_BAIAMONTE_ORIGIN", 18101),
     ("MOM_MIAMI_ADSB_ORIGIN", 18998),
     ("MOM_MIAMI_AIRPORT_ORIGIN", 18999),
     ("MOM_MIAMI_AIS_ORIGIN", 18199),
+    ("KIOSK_FLEET_ORIGIN", 18117),
 )
 token_id = values.get("CLOUDFLARE_ACCESS_CLIENT_ID", "")
 token_secret = values.get("CLOUDFLARE_ACCESS_CLIENT_SECRET", "")

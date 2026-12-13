@@ -49,6 +49,49 @@ def status(*args):
     return subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=4).stdout.strip()
 
 
+def mom_route(site):
+    marker = b"miami home tv" if site == "miami" else b"baiamonte"
+    opener = build_opener(ProxyHandler({}), Direct())
+    for url in (sites.LOCAL[site], sites.EDGE[site], sites.MTLS[site]):
+        try:
+            with opener.open(url, timeout=2) as response:
+                if response.status == 200 and marker in response.read(8192).lower():
+                    return url
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def mom_layout(cfg):
+    names = [output["primary"] for output in cfg["outputs"]]
+    routes = {site: mom_route(site) for site in set(names)}
+    if not all(routes.values()):
+        raise ValueError("Waiting for both Mom dashboards")
+    cfg["secondary_display_enabled"] = True
+    cfg["pages"][0]["url"] = routes[names[0]]
+    cfg["secondary_display_url"] = routes[names[1]]
+    cfg["mom_single_sites"] = True
+    return cfg
+
+
+def migrate_mom():
+    path = STATE/"kiosk.json"
+    raw = json.loads(path.read_text())
+    if not raw.get("setup_complete", True):
+        return
+    cfg = sites.normalize(raw)
+    if "outputs" not in raw:
+        cfg["outputs"][0]["primary"] = "miami"
+        cfg["outputs"][1]["primary"] = "baiamonte"
+        cfg = sites.normalize(cfg)
+    ready = mom_layout(cfg)
+    if ready != raw:
+        with sites.lock(path):
+            if json.loads(path.read_text()) == raw:
+                sites.backup(path, raw)
+                sites.store(path, ready)
+
+
 def report():
     cfg = sites.normalize(json.loads((STATE/"kiosk.json").read_text()))
     outputs = cfg["outputs"]
@@ -98,14 +141,17 @@ def apply(job):
             raise ValueError("Invalid zoom")
         cfg["outputs"][int(port)-1]["primary"] = site
         cfg["zoom_percent" if port == "1" else "secondary_zoom_percent"] = int(zoom)
+        cfg = sites.normalize(cfg)
+        if os.getenv("KIOSK_FLEET_VARIANT") == "mom":
+            cfg = mom_layout(cfg)
         sites.backup(path, raw)
-        sites.store(path, sites.normalize(cfg))
+        sites.store(path, cfg)
     return f"Saved HDMI {port}: {site.title()} {zoom}%"
 
 
 def reporting_routes():
     yield LOCAL
-    origin = os.environ.get("KIOSK_FLEET_ORIGIN", "").strip().rstrip("/")
+    origin = os.environ.get("KIOSK_FLEET_ORIGIN", "https://kiosk-checkin.rhmproxy.com").strip().rstrip("/")
     if origin and ACCESS_ID and ACCESS_SECRET:
         try:
             parsed = urlsplit(origin)
@@ -179,6 +225,11 @@ def identity():
 def main():
     os.umask(0o077)
     key = identity()
+    if os.getenv("KIOSK_FLEET_VARIANT") == "mom":
+        try:
+            migrate_mom()
+        except (ValueError, OSError, KeyError) as exc:
+            print("Mom layout pending:", exc)
     ack = STATE/"fleet-result.json"
     info = {**report(), **json.loads(read(ack,"{}"))}
     job = check_in(info, key)

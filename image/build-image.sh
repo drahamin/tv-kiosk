@@ -235,6 +235,13 @@ KbdInteractiveAuthentication no
 PubkeyAuthentication yes
 EOF
 
+: "${KIOSK_REPORTING_ENV_FILE:=}"
+if [[ -n "$KIOSK_REPORTING_ENV_FILE" ]]; then
+  # Per-device root-only Cloudflare credentials; never shared in the repository.
+  [[ -s "$KIOSK_REPORTING_ENV_FILE" ]] || { echo "Missing reporting configuration" >&2; exit 1; }
+  install -d -m 0755 "$WORK_DIR/root/etc/tv-kiosk"
+  install -o root -g root -m 0600 "$KIOSK_REPORTING_ENV_FILE" "$WORK_DIR/root/etc/tv-kiosk/fleet-reporting.env"
+fi
 install -m 0755 "$ROOT_DIR/image/tv-kiosk-firstboot" "$WORK_DIR/root/usr/local/sbin/tv-kiosk-firstboot"
 install -m 0644 "$ROOT_DIR/image/tv-kiosk-firstboot.service" "$WORK_DIR/root/etc/systemd/system/tv-kiosk-firstboot.service"
 {
