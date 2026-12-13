@@ -572,7 +572,7 @@ def stat_card(label, value, key=""):
 
 
 COLORS = {"red":"kiosk_home","green":"status_menu","yellow":"status_pi","blue":"status_hdmi"}
-SHORTCUTS = {"kiosk_home":"Switch dashboard / Home", "status_menu":"Update & reboot menu",
+SHORTCUTS = {"kiosk_home":"Choose dashboard", "status_menu":"Update & reboot menu",
              "status_pi":"Pi information","status_hdmi":"HDMI diagnostics",
              "toggle_panel":"Dashboard controls","close_panel":"Close controls",
              "play_pause":"Play / pause","zoom_reset":"Reset browser zoom","disabled":"No action"}

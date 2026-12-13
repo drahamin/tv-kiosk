@@ -13,6 +13,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/"app"))
+import sites
 STATE = Path(os.environ.get("KIOSK_STATE_DIR", Path.home() / ".config" / "tv-kiosk"))
 UPDATE_WATCHER = Path("/etc/systemd/system/tv-kiosk-action.path")
 BUTTONS = {
@@ -124,7 +126,8 @@ def show_expression(origin, title, rows, hint, close=False, require=False):
       header.style.margin='0 0 .65em'; card.appendChild(header);
       for (const [label,value] of %s) {
         const line=document.createElement('div'), key=document.createElement('strong');
-        key.textContent=label+': '; line.appendChild(key); line.appendChild(document.createTextNode(value));
+        key.textContent=label+(value?': ':''); line.appendChild(key); line.appendChild(document.createTextNode(value));
+        if(label.startsWith('› ')) Object.assign(line.style,{background:'#ebc771',color:'#10212a',borderRadius:'8px',padding:'.3em .5em'});
         line.style.marginBottom='.4em'; card.appendChild(line);
       }
       const tip=document.createElement('p'); tip.textContent=%s; tip.style.color='#ebc771';
@@ -132,6 +135,17 @@ def show_expression(origin, title, rows, hint, close=False, require=False):
       clearTimeout(card.kioskStatusTimer); card.kioskStatusTimer=setTimeout(()=>card.remove(),35000);
       return true;
     })()""" % tuple(json.dumps(x, ensure_ascii=True) for x in (origin, close, require, title, rows, hint))
+
+
+def available(runtime, keys):
+    from concurrent.futures import ThreadPoolExecutor
+    def probe(key):
+        for url in sites.routes(key):
+            if runtime["tv_available"](url,key,timeout=0.85):
+                return url
+        return None
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        return {key:url for key,url in zip(keys,pool.map(probe,keys)) if url}
 
 
 def card_action(action, offset, runtime, state=STATE, now=None):
@@ -143,6 +157,10 @@ def card_action(action, offset, runtime, state=STATE, now=None):
         if config.get("secondary_display_enabled"):
             configured.append(config["secondary_display_url"])
         allowed = {runtime["dashboard_origin"](u) for u in configured}
+        for site in sites.LOCAL:
+            routes = sites.routes(site)
+            if any(u.rstrip("/") == r.rstrip("/") for u in configured for r in routes):
+                allowed.update(runtime["dashboard_origin"](r) for r in routes)
         if "http://127.0.0.1:18101" in allowed:
             allowed.add("http://192.168.0.10:8101")
         allowed.discard(None)
@@ -177,6 +195,29 @@ def card_action(action, offset, runtime, state=STATE, now=None):
                         [(label, "Selected" if key == selected else "") for key, label in actions.items()],
                         hint, require=require)
 
+        path = state/"kiosk.json"
+        def picker(keys, selected, current, note="↑ ↓ Choose · OK Switch · Back Cancel"):
+            rows = []
+            for key in keys:
+                name = sites.EXTRA[key][0] if key in sites.EXTRA else key.title()
+                rows.append((("› " if selected==key else "")+name,"Current" if key==current else ""))
+            if show(f"Choose dashboard · HDMI {offset+1}",rows,note,require=True):
+                write_card("dashboards",keys=keys,selected=selected,current=current)
+                return True
+            marker.unlink(missing_ok=True)
+            return False
+
+        if action=="dashboards":
+            marker.unlink(missing_ok=True)
+            cfg = sites.normalize(json.loads(path.read_text()))
+            if offset and not cfg.get("secondary_display_enabled"):
+                return False
+            current = cfg["outputs"][offset]["primary"]
+            if not show("Choose dashboard",[],"Checking local and backup connections…"):
+                return False
+            live = available(runtime,[k for k in sites.LOCAL if k!=current])
+            keys = [k for k in sites.LOCAL if k==current or k in live]
+            return picker(keys,current,current) if live else picker(keys,current,current,"No other dashboards responding · Back to close")
         if action in ("close", "home"):
             marker.unlink(missing_ok=True)
             closed = show(close=True)
@@ -203,7 +244,7 @@ def card_action(action, offset, runtime, state=STATE, now=None):
             if shown:
                 write_card(action)
             return shown
-        if action not in ("arm", "confirm", "pick_update", "pick_reboot"):
+        if action not in ("arm", "confirm", "pick_update", "pick_reboot","left"):
             return False
         try:
             card = json.loads(read_data(marker))
@@ -212,6 +253,45 @@ def card_action(action, offset, runtime, state=STATE, now=None):
         if (card.get("tab") != tab or card.get("url") != target.get("url") or
                 not 0 <= now-card.get("opened", -1000) < TTL):
             marker.unlink(missing_ok=True)
+            return False
+        if card.get("kind")=="dashboards":
+            keys,selected,current = card["keys"],card["selected"],card["current"]
+            if selected not in keys or any(k not in sites.LOCAL for k in keys):
+                return False
+            if action!="arm":
+                step = -1 if action in ("left","pick_update") else 1
+                return picker(keys,keys[(keys.index(selected)+step)%len(keys)],current)
+            if selected==current:
+                marker.unlink(missing_ok=True)
+                return show(close=True,require=True)
+            route = available(runtime,[selected]).get(selected)
+            if not route:
+                return picker([k for k in keys if k!=selected],current,current,"Dashboard unavailable · choose another")
+            if not show("Switching dashboard",[],selected.replace("_"," ").title(),require=True):
+                return False
+            marker.unlink(missing_ok=True)
+            with sites.lock(path):
+                raw = json.loads(path.read_text())
+                cfg = sites.normalize(raw)
+                output = cfg["outputs"][offset]
+                if output["primary"]!=current or (offset and not cfg.get("secondary_display_enabled")):
+                    return show("Display changed",[],"Open the menu again.")
+                output["primary"]=selected
+                output[selected]=sites.LOCAL[selected]
+                cfg=sites.normalize(cfg)
+                if offset:
+                    cfg["pages"]=raw["pages"]
+                else:
+                    cfg["secondary_display_url"]=raw.get("secondary_display_url",cfg["secondary_display_url"])
+                if cfg.get("mom_single_sites"):
+                    if offset:
+                        cfg["secondary_display_url"]=route
+                    else:
+                        cfg["pages"][0]["url"]=route
+                sites.backup(path,raw)
+                sites.store(path,cfg)
+            return True
+        if action=="left":
             return False
         if card.get("kind") == "hdmi" and action == "confirm":
             if show("Local Pi", pi_rows(), "Back closes this card.", require=True):

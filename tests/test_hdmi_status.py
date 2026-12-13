@@ -40,6 +40,56 @@ class StatusTests(unittest.TestCase):
     def act(self, action, now=10):
         return status.card_action(action, 0, self.runtime, self.state, now)
 
+    def test_picker_checks_backup_and_only_updates_requested_hdmi(self):
+        sites=status.sites
+        cfg=dict(outputs=[dict(sites.LOCAL,primary="baiamonte"),dict(sites.LOCAL,primary="miami")],
+                 secondary_display_enabled=True,zoom_percent=90,mom_single_sites=True)
+        path=self.state/"kiosk.json"
+        cfg=sites.normalize(cfg)
+        sites.store(path,cfg)
+        self.runtime["load_config"]=lambda:cfg
+        self.runtime["tv_available"]=lambda url,key,timeout: url==sites.EDGE["adsb"]
+        self.assertTrue(self.act("dashboards"))
+        expr=self.call.call_args.args[2]["expression"]
+        self.assertIn("Rahamin ADS-B TV",expr)
+        self.assertNotIn("Airport TV",expr)
+        self.assertTrue(self.act("pick_reboot",11))
+        self.assertTrue(self.act("close",12))
+        self.assertEqual(json.loads(path.read_text()),cfg)
+        self.assertTrue(self.act("dashboards",13))
+        self.assertTrue(self.act("left",14))
+        self.assertTrue(self.act("arm",15))
+        updated=json.loads(path.read_text())
+        self.assertEqual(updated["pages"][0]["url"],sites.EDGE["adsb"])
+        self.assertEqual(updated["outputs"][0]["primary"],"adsb")
+        self.assertEqual(updated["outputs"][1],cfg["outputs"][1])
+        self.assertEqual(updated["zoom_percent"],90)
+        self.assertFalse((self.state/"action-request").exists())
+
+    def test_picker_secondary_rechecks_at_commit(self):
+        sites=status.sites
+        cfg=sites.normalize(dict(outputs=[dict(sites.LOCAL,primary="miami"),dict(sites.LOCAL,primary="baiamonte")],
+                                 secondary_display_enabled=True))
+        path=self.state/"kiosk.json"
+        sites.store(path,cfg)
+        self.runtime["load_config"]=lambda:cfg
+        self.tab["webSocketDebuggerUrl"]="ws://127.0.0.1:9223/devtools/page/x"
+        def key(name):
+            return status.card_action(name,1,self.runtime,self.state)
+        self.runtime["tv_available"]=lambda url,key,timeout:key=="airport"
+        self.assertTrue(key("dashboards"))
+        self.assertTrue(key("confirm"))
+        self.runtime["tv_available"]=lambda *args,**kwargs:False
+        self.assertTrue(key("arm"))
+        self.assertEqual(json.loads(path.read_text()),cfg)
+        self.runtime["tv_available"]=lambda url,key,timeout:key=="airport"
+        self.assertTrue(key("dashboards"))
+        self.assertTrue(key("pick_update"))
+        self.assertTrue(key("arm"))
+        changed=json.loads(path.read_text())
+        self.assertEqual(changed["pages"],cfg["pages"])
+        self.assertEqual(changed["outputs"][1]["primary"],"airport")
+
     def test_hdmi_card_and_back_have_no_system_side_effect(self):
         self.assertTrue(self.act("hdmi"))
         self.assertIn("HDMI & Remote", self.call.call_args.args[2]["expression"])
@@ -122,7 +172,7 @@ done
         r = subprocess.run(["/bin/sh","-c",script+fixture],capture_output=True,text=True,check=True)
         self.assertEqual(r.stdout.splitlines(), ["status_hdmi","status_pi","status_pi","kiosk_home","status_menu","status_menu","status_pi","close_panel"])
 
-    def test_red_returns_to_kiosk_home_without_issuing_tv_commands(self):
+    def test_red_opens_picker_without_issuing_tv_commands(self):
         script = (ROOT/"scripts/rahamin-kiosk-remote").read_text().split('echo "Rahamin Kiosk Samsung remote listener starting"')[0]
         fixture = r"""
 systemctl(){ printf 'controller %s\n' "$*"; }
@@ -137,7 +187,7 @@ send_action kiosk_home
 """
         r = subprocess.run(["/bin/sh","-c",script+fixture],capture_output=True,text=True,check=True)
         self.assertEqual(r.stdout.splitlines(), [
-            "controller --user kill --kill-whom=main --signal=SIGURG tv-kiosk-browser.service", "card home"
+            "card dashboards", "card dashboards"
         ])
         self.assertIn('signal.SIGURG, request_page("home")', (ROOT/"scripts/browser-controller.py").read_text())
 

@@ -367,9 +367,9 @@ def baiamonte_managed_lan_url(url):
     return parsed._replace(netloc=lan, path=parsed.path or "/").geturl()
 
 
-def tv_available(url, site):
+def tv_available(url, site, timeout=2):
     parsed = urlparse(url)
-    conn = HTTPConnection(parsed.hostname, parsed.port, timeout=2)
+    conn = HTTPConnection(parsed.hostname, parsed.port, timeout=timeout)
     try:
         path = (parsed.path or "/") + ("?" + parsed.query if parsed.query else "")
         conn.request("GET", path, headers={"Accept": "text/html"})

@@ -132,7 +132,7 @@ status_card() {
   esac
   status_helper=${KIOSK_STATUS_HELPER:-/opt/tv-kiosk/scripts/hdmi-status.py}
   [ -f "$status_helper" ] || return 1
-  timeout 3 python3 "$status_helper" "$1" "$card_offset"
+  timeout 6 python3 "$status_helper" "$1" "$card_offset"
 }
 
 has_status_card() {
@@ -144,18 +144,8 @@ send_action() {
     status_hdmi) status_card hdmi || :; return 0 ;;
     status_pi) status_card pi || :; return 0 ;;
     status_menu) status_card menu || :; return 0 ;;
-    kiosk_home)
-      case "$KIOSK_VARIANT" in
-        rahamin|auto)
-          if [ -n "$KIOSK_PANEL_CEC_DEVICE" ] && [ "${cec_device:-}" = "$KIOSK_PANEL_CEC_DEVICE" ]; then
-            status_card home || :; return 0
-          fi
-          ;;
-      esac
-      has_status_card && status_card close || :
-      systemctl --user kill --kill-whom=main --signal=SIGURG tv-kiosk-browser.service || :
-      return 0
-      ;;
+    kiosk_home) status_card dashboards || :; return 0 ;;
+    previous_page) has_status_card && status_card left && return 0 ;;
     up) has_status_card && status_card pick_update && return 0 ;;
     down) has_status_card && status_card pick_reboot && return 0 ;;
     close_panel) ! has_status_card || {
