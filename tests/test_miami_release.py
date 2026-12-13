@@ -14,6 +14,31 @@ spec.loader.exec_module(client)
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_recovery_after_all_regular_routes_only(self):
+        with patch.object(client,"fetch",side_effect=OSError) as fetch, \
+             patch.object(client,"recover",return_value="d"*40) as recover:
+            client.main("a"*40)
+            self.assertEqual([call.args[0] for call in fetch.call_args_list],
+                             [client.fleet.LOCAL,client.CLOUD,client.fleet.EDGE])
+            recover.assert_called_once()
+
+    def test_recovery_requires_exact_forward_revision(self):
+        current, target = "a"*40, "b"*40
+        with patch.object(client,"verified_release",return_value=(target,"unused")), \
+             patch.object(client.subprocess,"check_output",return_value=current.encode()) as head, \
+             patch.object(client.subprocess,"run") as run:
+            with self.assertRaises(ValueError):
+                client.recover(None,target)
+            run.assert_not_called()
+            with self.assertRaises(ValueError):
+                client.recover(None,current)
+            self.assertEqual(run.call_args.args[0][-2:],[client.REPO,target])
+            head.return_value = target.encode()
+            run.side_effect = [None,subprocess.CalledProcessError(1,"merge-base")]
+            with self.assertRaises(subprocess.CalledProcessError):
+                client.recover(None,current)
+            self.assertEqual(run.call_args.args[0],["git","merge-base","--is-ancestor",current,target])
+
     def test_signed_manifest_and_digest(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -31,6 +56,9 @@ class ReleaseTests(unittest.TestCase):
                 get.side_effect = [signed(msg+" ")]
                 with self.assertRaises(subprocess.CalledProcessError):
                     client.fetch("test",folder,commit)
+                get.side_effect = [signed(msg+" ")]
+                with self.assertRaises(subprocess.CalledProcessError):
+                    client.recover(folder,"a"*40)
                 get.side_effect = [signed(msg),b"changed"]
                 with self.assertRaises(ValueError):
                     client.fetch("test",folder,"bootstrap")

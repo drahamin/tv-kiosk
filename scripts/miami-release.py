@@ -17,6 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fleet
 
 CLOUD = "https://kiosk-checkin.rhmproxy.com"
+RECOVERY = "https://raw.githubusercontent.com/drahamin/tv-kiosk/miami-recovery"
+REPO = "https://github.com/drahamin/tv-kiosk.git"
 LIMIT = 24 * 1024**2
 
 
@@ -81,7 +83,7 @@ def get(origin, path, limit):
         return body
 
 
-def fetch(origin, folder, current):
+def verified_release(origin, folder):
     release = json.loads(get(origin, "/release", 4096))
     (folder/"public").write_bytes(base64.b64decode(fleet.MANAGER))
     (folder/"message").write_text(release["message"])
@@ -94,11 +96,30 @@ def fetch(origin, folder, current):
     if (data["type"] != "pi-tv-release-v1" or not re.fullmatch("[0-9a-f]{40}", commit)
             or not re.fullmatch("[0-9a-f]{64}", digest)):
         raise ValueError("Invalid release")
+    return commit, digest
+
+
+def fetch(origin, folder, current):
+    commit, digest = verified_release(origin, folder)
     if current != commit:
         bundle = get(origin, "/releases/"+digest, LIMIT)
         if hashlib.sha256(bundle).hexdigest() != digest:
             raise ValueError("Invalid digest")
         (folder/"main.bundle").write_bytes(bundle)
+    return commit
+
+
+def recover(folder, current):
+    # This mirror carries only the HA-signed manifest. Never trust GitHub
+    # branch heads as release authorization, or send it Cloudflare headers.
+    commit, _ = verified_release(RECOVERY, folder)
+    if commit == current:
+        raise ValueError("No newer recovery release")
+    subprocess.run(["git","fetch","--quiet","--no-tags","--no-recurse-submodules",REPO,commit],
+                   env=dict(os.environ, GIT_TERMINAL_PROMPT="0"),check=True,timeout=45)
+    if subprocess.check_output(["git","rev-parse","FETCH_HEAD"],timeout=5).decode().strip() != commit:
+        raise ValueError("Unexpected recovery revision")
+    subprocess.run(["git","merge-base","--is-ancestor",current,commit],check=True,timeout=5)
     return commit
 
 
@@ -112,7 +133,13 @@ def main(current):
             except (OSError, ValueError, KeyError, TypeError, HTTPException, subprocess.SubprocessError):
                 continue
         else:
-            raise SystemExit("Miami HA unavailable or unverified; retry at next check")
+            try:
+                commit = recover(folder, current)
+            except (OSError,ValueError,KeyError,TypeError,HTTPException,subprocess.SubprocessError):
+                raise SystemExit("Miami HA unavailable; no verified forward recovery available") from None
+            print("Miami HA signed recovery", commit[:7], "via GitHub", file=sys.stderr)
+            print(commit)
+            return
         print("Miami HA release", commit[:7], "via", origin, file=sys.stderr)
         if current != commit:
             subprocess.run(["git","fetch","--quiet","--no-tags",folder/"main.bundle","refs/heads/main"],
