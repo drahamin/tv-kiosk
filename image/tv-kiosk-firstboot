@@ -119,14 +119,28 @@ if [ -n "$NETWORK_ADDRESS" ]; then
 fi
 
 if [ -n "$KIOSK_REPO_URL" ]; then
-  progress 3 'Installing GitHub download support'
+  progress 3 'Installing signed download support'
   apt-get update >> "$LOG_FILE" 2>&1
-  DEBIAN_FRONTEND=noninteractive apt-get install -y git >> "$LOG_FILE" 2>&1
+  DEBIAN_FRONTEND=noninteractive apt-get install -y git openssl ca-certificates >> "$LOG_FILE" 2>&1
   export KIOSK_APT_UPDATED=1
 
-  progress 4 'Downloading the latest kiosk from GitHub'
-  rm -rf /opt/tv-kiosk
-  git clone --branch "$KIOSK_UPDATE_BRANCH" --single-branch "$KIOSK_REPO_URL" /opt/tv-kiosk >> "$LOG_FILE" 2>&1
+  progress 4 'Downloading the latest kiosk release'
+  if [ "$KIOSK_UPDATE_BRANCH" = main ]; then
+    (
+      stage=$(mktemp -d /opt/kiosk-release.XXXXXXXX)
+      cd "$stage"
+      git init -q -b main
+      target=$(python3 -I /opt/tv-kiosk-bootstrap/scripts/miami-release.py bootstrap)
+      git checkout -q -B main "$target"
+      git remote add origin "$KIOSK_REPO_URL"
+      if [ -e /opt/tv-kiosk ]; then
+        mv /opt/tv-kiosk "$stage.previous"
+      fi
+      mv "$stage" /opt/tv-kiosk
+    ) >> "$LOG_FILE" 2>&1
+  else
+    git clone --branch "$KIOSK_UPDATE_BRANCH" --single-branch "$KIOSK_REPO_URL" /opt/tv-kiosk >> "$LOG_FILE" 2>&1
+  fi
   INSTALLER=/opt/tv-kiosk/install.sh
 else
   progress 3 'Preparing the built-in kiosk package'

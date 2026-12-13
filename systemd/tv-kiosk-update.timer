@@ -1,5 +1,5 @@
 [Unit]
-Description=Check GitHub for Rahamin Kiosk updates
+Description=Check Miami HA for Rahamin Kiosk updates
 
 [Timer]
 OnBootSec=5min

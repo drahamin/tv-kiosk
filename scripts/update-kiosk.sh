@@ -28,9 +28,13 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
   exit 0
 fi
 
-git fetch --quiet origin "$BRANCH"
 current=$(git rev-parse HEAD)
-target=$(git rev-parse "origin/$BRANCH")
+if [ "$BRANCH" = main ]; then
+  target=$(python3 -I "$APP_DIR/scripts/miami-release.py" "$current")
+else
+  git fetch --quiet origin "$BRANCH"
+  target=$(git rev-parse "origin/$BRANCH")
+fi
 
 if [ "$current" = "$target" ]; then
   # Run once even without new source so older images receive system repairs.

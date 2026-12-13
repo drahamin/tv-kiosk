@@ -1,5 +1,5 @@
 [Unit]
-Description=Update Rahamin Kiosk from GitHub
+Description=Update Rahamin Kiosk from Miami HA
 After=network-online.target
 Wants=network-online.target
 
