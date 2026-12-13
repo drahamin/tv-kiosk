@@ -1,0 +1,167 @@
+"""Kiosk check-in. Only accept a signed, nonce-bound fixed management action."""
+import base64
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
+
+ROOT = Path("/opt/tv-kiosk")
+if not (ROOT / ".git").exists():
+    ROOT = Path(__file__).resolve().parents[1]
+sys.path.append(str(ROOT / "app"))
+import sites
+
+STATE = Path.home() / ".config/tv-kiosk"
+MANAGER = "MCowBQYDK2VwAyEAUe34tLYggHi+VlHtAdEGHLkDSFMcgUM8dW/syOqKjAQ="
+LOCAL = "http://192.168.86.10:8117"
+EDGE = "http://127.0.0.1:18117"
+
+
+class Direct(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def read(path, default=""):
+    try:
+        return Path(path).read_text().strip().strip("\0")
+    except OSError:
+        return default
+
+
+def cmd(*args):
+    return subprocess.check_output(args, stderr=subprocess.DEVNULL, timeout=5)
+
+
+def status(*args):
+    return subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=4).stdout.strip()
+
+
+def report():
+    cfg = sites.normalize(json.loads((STATE/"kiosk.json").read_text()))
+    outputs = cfg["outputs"]
+    temp = read("/sys/class/thermal/thermal_zone0/temp")
+    mem = re.search(r"MemAvailable:\s+(\d+)", read("/proc/meminfo"))
+    version = cmd("git","-c",f"safe.directory={ROOT}","-C",ROOT,"rev-parse","--short","HEAD").decode().strip()
+    hdmi = json.loads(read(STATE/"hdmi-status.json","{}"))
+    result = status("show","tv-kiosk-update.service","--property=Result","--value")
+    log = read(STATE/"update.log")
+    if "update skipped" in log or "No Git origin" in log:
+        result = "Skipped"
+    checked = int((STATE/"update.log").stat().st_mtime) if (STATE/"update.log").exists() else 0
+    installed = int((ROOT/".git/logs/HEAD").stat().st_mtime) if (ROOT/".git/logs/HEAD").exists() else 0
+    return dict(name=socket.gethostname(), version=version, checked=checked, updated=installed,
+        model=read("/proc/device-tree/model"), disk=f"{shutil.disk_usage('/').free//1048576} MB free",
+        ram=f"{int(mem[1])//1024} MB available" if mem else "", uptime=read("/proc/uptime").split(".")[0]+" s",
+        temp=f"{int(temp)/1000:.1f} °C" if temp.isdigit() else "",
+        hdmi=hdmi.get("ports",""), result=result if checked else "Not checked",
+        browser=status("--user","is-active","tv-kiosk-browser.service"),
+        maintenance=status("is-active","tv-kiosk-maintenance.service","tv-kiosk-mom-maintenance.service").splitlines(),
+        hdmi1=outputs[0]["primary"],hdmi2=outputs[1]["primary"] if cfg.get("secondary_display_enabled") else "Disabled",
+        zoom1=cfg.get("zoom_percent",100),zoom2=cfg.get("secondary_zoom_percent",100))
+
+
+def apply(job):
+    if not re.fullmatch(r"(update|restart|display:[12]:(miami|baiamonte):[0-9]{2,3}):[0-9a-f]{32}",job):
+        raise ValueError("Unknown action")
+    if job.startswith("update:"):
+        if not Path("/etc/systemd/system/tv-kiosk-action.path").exists():
+            raise ValueError("Update watcher missing")
+        with tempfile.NamedTemporaryFile(dir=STATE) as tmp:
+            tmp.write(b"force-update\n")
+            tmp.flush()
+            os.link(tmp.name, STATE/"action-request")
+        return "Update requested"
+    if job.startswith("restart:"):
+        cmd("systemctl","--user","restart","--no-block","tv-kiosk-browser.service")
+        return "Browser restart requested"
+    _, port, site, zoom, _ = job.split(":")
+    path = STATE/"kiosk.json"
+    with sites.lock(path):
+        raw = json.loads(path.read_text())
+        cfg = sites.normalize(raw)
+        if port == "2" and not cfg.get("secondary_display_enabled"):
+            raise ValueError("HDMI 2 disabled")
+        if int(zoom) not in (50,67,75,80,90,100,110,125,150,175,200):
+            raise ValueError("Invalid zoom")
+        cfg["outputs"][int(port)-1]["primary"] = site
+        cfg["zoom_percent" if port == "1" else "secondary_zoom_percent"] = int(zoom)
+        sites.backup(path, raw)
+        sites.store(path, sites.normalize(cfg))
+    return f"Saved HDMI {port}: {site.title()} {zoom}%"
+
+
+def exchange(url, info, key, folder):
+    opener = build_opener(ProxyHandler({}), Direct())
+    with opener.open(url+"/public",timeout=4) as res:
+        if json.loads(res.read(512))["public"] != MANAGER:
+            raise ValueError("Wrong manager")
+    info.update(time=int(time.time()), nonce=secrets.token_hex(16), route="LAN" if url == LOCAL else "Cloudflare")
+    msg = folder/"msg"
+    msg.write_text(json.dumps(info))
+    public = cmd("openssl","pkey","-in",key,"-pubout","-outform","DER")
+    signature = cmd("openssl","pkeyutl","-sign","-inkey",key,"-rawin","-in",msg)
+    body = dict(message=msg.read_text(),public=base64.b64encode(public).decode(),
+                signature=base64.b64encode(signature).decode())
+    request = Request(url+"/heartbeat",json.dumps(body).encode(),{"Content-Type":"application/json"})
+    with opener.open(request,timeout=6) as res:
+        reply = json.loads(res.read(4096))
+    msg.write_text(reply["message"])
+    (folder/"pub").write_bytes(base64.b64decode(MANAGER))
+    (folder/"sig").write_bytes(base64.b64decode(reply["signature"],validate=True))
+    cmd("openssl","pkeyutl","-verify","-pubin","-inkey",folder/"pub","-keyform","DER",
+        "-rawin","-in",msg,"-sigfile",folder/"sig")
+    response = json.loads(msg.read_text())
+    if response["nonce"] != info["nonce"]:
+        raise ValueError("Stale command")
+    print("Kiosk",hashlib.sha256(public).hexdigest()[:12],"checked in via",info["route"])
+    return response["job"]
+
+
+def identity():
+    key = STATE/"device.pem"
+    with sites.lock(key):
+        if not key.exists():
+            with tempfile.TemporaryDirectory(dir=STATE) as tmp:
+                new = Path(tmp)/"identity"
+                cmd("openssl","genpkey","-algorithm","ED25519","-out",new)
+                new.chmod(0o600)
+                with new.open("rb") as f:
+                    os.fsync(f.fileno())
+                os.link(new, key)
+    return key
+
+
+def main():
+    os.umask(0o077)
+    key = identity()
+    ack = STATE/"fleet-result.json"
+    info = {**report(), **json.loads(read(ack,"{}"))}
+    with tempfile.TemporaryDirectory() as folder:
+        for url in (LOCAL,EDGE):
+            try:
+                job = exchange(url,info,key,Path(folder))
+                break
+            except (OSError,ValueError,KeyError,subprocess.SubprocessError):
+                continue
+        else:
+            raise SystemExit("Manager unavailable; retrying on timer")
+    if job and job != info.get("ack"):
+        try:
+            result = apply(job)
+        except (OSError,ValueError,subprocess.SubprocessError):
+            result = "Request failed — check kiosk"
+        sites.store(ack,dict(ack=job,last_action=result))
+
+
+if __name__ == "__main__":
+    main()

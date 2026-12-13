@@ -1,0 +1,15 @@
+[Unit]
+Description=Report Pi TV Kiosk health to Miami
+After=network-online.target
+ConditionPathExists=/home/kiosk/.config/tv-kiosk/kiosk.json
+
+[Service]
+Type=oneshot
+User=kiosk
+EnvironmentFile=-/etc/tv-kiosk/fleet-runtime.env
+ExecStart=/usr/bin/python3 /opt/tv-kiosk/scripts/fleet.py
+TimeoutStartSec=50
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/kiosk/.config/tv-kiosk

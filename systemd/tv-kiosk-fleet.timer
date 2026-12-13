@@ -1,0 +1,8 @@
+[Unit]
+Description=Check in with Pi TV Kiosk
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=60s
+AccuracySec=5s
+[Install]
+WantedBy=timers.target

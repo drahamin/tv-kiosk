@@ -265,6 +265,14 @@ for unit in tv-kiosk-web.service tv-kiosk-update.service tv-kiosk-update.timer t
 done
 systemctl daemon-reload
 systemctl enable --now tv-kiosk-update.timer tv-kiosk-action.path tv-kiosk-network.path >/dev/null
+if command -v openssl >/dev/null && [ "$KIOSK_USER" = kiosk ]; then
+  printf 'XDG_RUNTIME_DIR=/run/user/%s\n' "$KIOSK_UID" > /etc/tv-kiosk/fleet-runtime.env
+  for unit in tv-kiosk-fleet.timer tv-kiosk-fleet.service; do
+    install -m 0644 "$APP_DIR/systemd/$unit" "/etc/systemd/system/$unit"
+  done
+  systemctl daemon-reload
+  systemctl enable --now tv-kiosk-fleet.timer
+fi
 if [ "${KIOSK_VARIANT:-auto}" = mom ]; then
   systemctl disable --now tv-kiosk-cloudconnexa.service >/dev/null 2>&1 || true
   rm -f /etc/tv-kiosk/cloudconnexa-baiamonte-dashboard.ovpn
