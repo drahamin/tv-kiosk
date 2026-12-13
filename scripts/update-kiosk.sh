@@ -30,7 +30,15 @@ fi
 
 current=$(git rev-parse HEAD)
 if [ "$BRANCH" = main ]; then
-  target=$(python3 -I "$APP_DIR/scripts/miami-release.py" "$current")
+  if ! target=$(timeout 150 python3 -I "$APP_DIR/scripts/miami-release.py" "$current"); then
+    # An interrupted installation can leave the reporting timer or local
+    # Cloudflare proxy missing. Repair from the clean installed revision.
+    echo "Release check failed; retaining $current and checking local services"
+    if [ -x "$APP_DIR/scripts/apply-system-config.sh" ]; then
+      "$APP_DIR/scripts/apply-system-config.sh"
+    fi
+    exit 1
+  fi
 else
   git fetch --quiet origin "$BRANCH"
   target=$(git rev-parse "origin/$BRANCH")

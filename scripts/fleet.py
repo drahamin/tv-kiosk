@@ -1,6 +1,7 @@
 """Kiosk check-in. Only accept a signed, nonce-bound fixed management action."""
 import base64
 import hashlib
+from http.client import HTTPException
 import json
 import os
 import re
@@ -55,14 +56,16 @@ def status(*args):
 
 
 def mom_route(site):
-    marker = b"miami home tv" if site == "miami" else b"baiamonte"
+    markers = ((b"<title>miami shores live</title>",) if site == "miami" else
+               (b'name="baiamonte-version"', b'content="baiamonte live"'))
     opener = build_opener(ProxyHandler({}), Direct())
     for url in (sites.LOCAL[site], sites.EDGE[site], sites.MTLS[site]):
         try:
             with opener.open(url, timeout=2) as response:
-                if response.status == 200 and marker in response.read(8192).lower():
+                head = response.read(8192).lower()
+                if response.status == 200 and all(marker in head for marker in markers):
                     return url
-        except (OSError, ValueError):
+        except (OSError, ValueError, HTTPException):
             continue
     return None
 
@@ -97,13 +100,28 @@ def migrate_mom():
                 sites.store(path, ready)
 
 
+def state_object(name):
+    try:
+        value = json.loads(read(STATE/name, "{}"))
+        return value if isinstance(value, dict) else {}
+    except ValueError:
+        return {}
+
+
 def report():
-    cfg = sites.normalize(json.loads((STATE/"kiosk.json").read_text()))
+    raw = state_object("kiosk.json")
+    try:
+        cfg = sites.normalize(raw)
+    except (ValueError, KeyError, AttributeError, TypeError, IndexError):
+        cfg = {"outputs": [{"primary":"Check config"}]*2, "secondary_display_enabled":True}
     outputs = cfg["outputs"]
     temp = read("/sys/class/thermal/thermal_zone0/temp")
     mem = re.search(r"MemAvailable:\s+(\d+)", read("/proc/meminfo"))
-    version = cmd("git","-c",f"safe.directory={ROOT}","-C",ROOT,"rev-parse","--short","HEAD").decode().strip()
-    hdmi = json.loads(read(STATE/"hdmi-status.json","{}"))
+    try:
+        version = cmd("git","-c",f"safe.directory={ROOT}","-C",ROOT,"rev-parse","--short","HEAD").decode().strip()
+    except (OSError, subprocess.SubprocessError):
+        version = "Unknown"
+    hdmi = state_object("hdmi-status.json")
     result = status("show","tv-kiosk-update.service","--property=Result","--value")
     log = read(STATE/"update.log")
     if "update skipped" in log or "No Git origin" in log:
@@ -288,7 +306,7 @@ def check_in(info, key):
         for url in reporting_routes():
             try:
                 return exchange(url,info,key,Path(folder))
-            except (OSError,ValueError,KeyError,TypeError,AttributeError,subprocess.SubprocessError):
+            except (OSError,ValueError,KeyError,TypeError,AttributeError,HTTPException,subprocess.SubprocessError):
                 continue
     raise SystemExit("Manager unavailable; retrying on timer")
 
@@ -313,10 +331,13 @@ def main():
     if os.getenv("KIOSK_FLEET_VARIANT") == "mom":
         try:
             migrate_mom()
-        except (ValueError, OSError, KeyError) as exc:
-            print("Mom layout pending:", exc)
+        except (ValueError, OSError, KeyError, TypeError, AttributeError, IndexError):
+            print("Mom layout pending")
     ack = STATE/"fleet-result.json"
-    info = {**report(), **json.loads(read(ack,"{}"))}
+    previous = state_object(ack.name)
+    info = {**report(), **{k:previous[k] for k in ("ack","last_action") if k in previous}}
+    if os.getenv("KIOSK_FLEET_VARIANT") == "mom" and not state_object("kiosk.json").get("mom_single_sites"):
+        info["hdmi1"] = "Pending migration"
     if info.get("last_action") == "Wi-Fi save requested":
         try:
             network = STATE/"network-status.json"

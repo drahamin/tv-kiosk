@@ -7,7 +7,8 @@ OUTPUT=${KIOSK_MOM_NGINX_CONFIG:-/etc/nginx/conf.d/tv-kiosk-mom.conf}
 
 [ -r "$ENV_FILE" ] || { echo "Missing Mom Cloudflare configuration: $ENV_FILE" >&2; exit 1; }
 
-python3 - "$ENV_FILE" "$OUTPUT" <<'PY'
+changed=$(python3 - "$ENV_FILE" "$OUTPUT" <<'PY'
+import ipaddress
 import os
 import re
 import shlex
@@ -26,13 +27,22 @@ for raw in source.read_text(encoding="utf-8").splitlines():
     values[key.strip()] = parsed[0] if parsed else ""
 
 values["KIOSK_FLEET_ORIGIN"] = "https://kiosk-checkin.rhmproxy.com"
+# November Mom builds only stored the individual Miami feeds. Keep those
+# listeners until the fleet agent has verified both replacement dashboards.
+if (not values.get("MIAMI_TV_ORIGIN")
+        and values.get("MOM_BAIAMONTE_ORIGIN","").rstrip("/") == "https://mom-baiamonte-tv.rhmproxy.com"):
+    values["MIAMI_TV_ORIGIN"] = "https://kiosk-miami-tv.rhmproxy.com"
 routes = (
     ("MOM_BAIAMONTE_ORIGIN", 18101),
     ("MOM_MIAMI_ADSB_ORIGIN", 18998),
     ("MOM_MIAMI_AIRPORT_ORIGIN", 18999),
     ("MOM_MIAMI_AIS_ORIGIN", 18199),
-    ("KIOSK_FLEET_ORIGIN", 18117),
 )
+if values.get("MIAMI_TV_ORIGIN"):
+    routes = (("MIAMI_TV_ORIGIN", 18106), ("MOM_BAIAMONTE_ORIGIN", 18101)) + tuple(
+        item for item in routes[1:] if values.get(item[0]))
+if values.get("KIOSK_FLEET_ORIGIN"):
+    routes += (("KIOSK_FLEET_ORIGIN",18117),)
 token_id = values.get("CLOUDFLARE_ACCESS_CLIENT_ID", "")
 token_secret = values.get("CLOUDFLARE_ACCESS_CLIENT_SECRET", "")
 safe_token = re.compile(r"^[A-Za-z0-9._-]{8,256}$")
@@ -40,6 +50,21 @@ if not safe_token.fullmatch(token_id) or not safe_token.fullmatch(token_secret):
     raise SystemExit("Cloudflare Access service-token credentials are missing or invalid")
 
 servers = []
+# Delay hostname resolution until a request arrives. A DNS outage on boot
+# or one missing dashboard must not stop the independent check-in proxy.
+resolvers = []
+for line in Path("/etc/resolv.conf").read_text().splitlines():
+    parts = line.split()
+    if len(parts) < 2 or parts[0] != "nameserver":
+        continue
+    try:
+        ip = ipaddress.ip_address(parts[1])
+    except ValueError:
+        continue
+    if "%" not in str(ip):
+        resolvers.append(str(ip) if ip.version == 4 else f"[{ip}]")
+if not resolvers:
+    raise SystemExit("Waiting for network DNS configuration")
 for key, port in routes:
     origin = values.get(key, "")
     parsed = urlparse(origin)
@@ -49,22 +74,29 @@ for key, port in routes:
         raise SystemExit(f"{key} must contain only scheme and hostname")
     if parsed.hostname in {"localhost", "127.0.0.1", "::1"} or parsed.hostname.endswith(".local"):
         raise SystemExit(f"{key} must be a public Cloudflare hostname")
+    if not re.fullmatch(r"[a-z0-9.-]+", parsed.hostname):
+        raise SystemExit("Invalid hostname")
     upstream = f"https://{parsed.hostname}" + (f":{parsed.port}" if parsed.port else "")
     servers.append(f"""
 server {{
     listen 127.0.0.1:{port};
     server_name _;
     location / {{
-        proxy_pass {upstream};
+        resolver {' '.join(resolvers)} valid=60s;
+        resolver_timeout 3s;
+        set $kiosk_origin {upstream};
+        proxy_pass $kiosk_origin$request_uri;
         proxy_http_version 1.1;
         proxy_ssl_server_name on;
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
         proxy_ssl_name {parsed.hostname};
         proxy_set_header Host {parsed.hostname};
         proxy_set_header CF-Access-Client-Id \"{token_id}\";
         proxy_set_header CF-Access-Client-Secret \"{token_secret}\";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
-        proxy_connect_timeout 10s;
+        proxy_connect_timeout 5s;
         proxy_read_timeout 90s;
         proxy_redirect https://{parsed.hostname}/ http://127.0.0.1:{port}/;
     }}
@@ -76,14 +108,20 @@ config = """map $http_upgrade $connection_upgrade {
     '' close;
 }
 """ + "".join(servers)
+if output.exists() and output.read_text() == config:
+    sys.exit(0)
 output.parent.mkdir(parents=True, exist_ok=True)
 temporary = output.with_suffix(output.suffix + ".new")
 temporary.write_text(config, encoding="utf-8")
 os.chmod(temporary, 0o600)
 os.replace(temporary, output)
+print("yes")
 PY
+)
 
 rm -f /etc/nginx/sites-enabled/default
 nginx -t
 systemctl enable nginx.service >/dev/null
-systemctl restart nginx.service
+if [ "$changed" = yes ] || ! systemctl is-active --quiet nginx.service; then
+  systemctl reload-or-restart nginx.service
+fi

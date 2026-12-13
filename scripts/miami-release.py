@@ -1,6 +1,7 @@
 """Fetch signed main releases only from Miami HA. stdout is the verified commit."""
 import base64
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -80,7 +81,7 @@ def main(current):
             try:
                 commit = fetch(origin, folder, current)
                 break
-            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            except (OSError, ValueError, KeyError, TypeError, HTTPException, subprocess.SubprocessError):
                 continue
         else:
             raise SystemExit("Miami HA unavailable or unverified; retry at next check")
