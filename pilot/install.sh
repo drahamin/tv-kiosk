@@ -3,7 +3,7 @@ set -eu
 app=$1
 dest=/usr/local/lib/pi-tv-port
 install -d -m 0755 "$dest"
-for name in pitv-manager.py miami-exit.py ethernet-vpn.py; do
+for name in wifi_radios.py pitv-manager.py miami-exit.py ethernet-vpn.py; do
   if ! cmp -s "$app/scripts/$name" "$dest/$name"; then
     install -m 0755 "$app/scripts/$name" "$dest/$name"
   fi

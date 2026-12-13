@@ -5,6 +5,7 @@ import ipaddress
 import json
 import os
 import re
+import runpy
 import uuid
 import signal
 import stat
@@ -219,15 +220,18 @@ def allow_interface(stack,group,dev):
     stack.callback(run,"nft","delete",*args,check=False)
 
 
+inventory=runpy.run_path(str(Path(__file__).with_name("wifi_radios.py")))["inventory"]
+retry_after={}
+
+
 def radios():
-    for path in sorted(Path("/sys/class/net").iterdir()):
-        if not (path/"phy80211").exists() or not re.fullmatch("[A-Za-z0-9_-]{1,15}",path.name):
-            continue
-        usb=any(p.name.startswith("usb") for p in (path/"device").resolve().parents)
-        if not usb and path.name!="wlan0":
-            continue
-        if run("nmcli","-g","WIFI-PROPERTIES.AP","dev","show",path.name,check=False)=="yes":
-            yield ("usb" if usb else "builtin"),path.name
+    rows=inventory()
+    for dev in list(retry_after):
+        if not any(r["name"]==dev for r in rows):
+            retry_after.pop(dev,None)
+    for row in sorted(rows,key=lambda r:r.get("busy",False)):
+        if row["status"]=="capable" and time.monotonic()>=retry_after.get(row["name"],0):
+            yield row["kind"],row["name"]
 
 
 def choose(radio,available):
@@ -235,7 +239,13 @@ def choose(radio,available):
         for role,dev in available:
             if kind==role:
                 return dev
-    raise ValueError("No compatible AP radio · check adapter, driver and Wi-Fi settings")
+    raise ValueError("No ready AP radio · check Wi-Fi adapters in Network")
+
+
+def usb_upgrade():
+    # Require a stable, idle radio before interrupting a working built-in AP.
+    return next((r["name"] for r in inventory() if r["kind"]=="usb"
+                 and r["status"]=="capable" and not r.get("busy") and r["name"] not in retry_after),None)
 
 
 def ap_check(mode):
@@ -329,9 +339,13 @@ def hotspot(cfg):
 def serve_hotspot(cfg):
     mode,radio,ssid,key=cfg
     lan=ap_check(mode)
-    dev=choose(radio,list(radios()))
+    available=list(radios())
+    dev=choose(radio,available)
+    builtin=("builtin",dev) in available
     previous=run("nmcli","-g","GENERAL.CON-UUID","dev","show",dev)
     if previous not in ("","--") and run("nmcli","-g","802-11-wireless.mode","con","show","uuid",previous)!="infrastructure":
+        if radio=="auto":
+            retry_after[dev]=time.monotonic()+300
         raise ValueError("Radio in use by another hotspot")
     if (Path("/proc/sys/net/ipv4/ip_forward").read_text().strip()!="0"
             or run("ip","-4","route","show","exact",str(AP)) or TABLE in run("ip","-4","rule","show")
@@ -353,7 +367,12 @@ def serve_hotspot(cfg):
             add("route","table",TABLE,str(lan),"dev","eth0","scope","link")
         add("rule","pref",TABLE,"iif",dev,"lookup",TABLE)
         change(stack,VPN,"rp_filter","2")
-        ident=activate(stack,dev,ssid,key)
+        try:
+            ident=activate(stack,dev,ssid,key)
+        except (OSError,subprocess.SubprocessError) as exc:
+            if radio=="auto":
+                retry_after[dev]=time.monotonic()+300
+            raise ValueError("Hotspot start failed on "+dev+" · checking radio availability") from exc
         if ap_check(mode)!=lan:
             raise ValueError("Ethernet changed")
         allow_interface(stack,"radios",dev)
@@ -363,12 +382,22 @@ def serve_hotspot(cfg):
             "--dhcp-option=3,172.31.250.1","--dhcp-option=6,1.1.1.1,1.0.0.1",
             "--dhcp-leasefile=/run/pi-tv-port/ap-leases","--no-hosts","--no-resolv"])
         stack.callback(stop,child)
+        candidate=None
         while settings()==cfg:
             if child.poll() is not None or run("nmcli","-g","GENERAL.CON-UUID","dev","show",dev)!=ident:
                 raise ValueError("Hotspot stopped · rechecking radio")
-            if ap_check(mode)!=lan or (radio=="auto" and choose(radio,list(radios()))!=dev):
+            if ap_check(mode)!=lan:
                 return
-            report(mode,True,"Ethernet → "+dev+" hotspot · Miami VPN")
+            # Never interrupt a working AP for a failed radio's cooldown alone.
+            if radio=="auto" and builtin:
+                for failed in list(retry_after):
+                    if not (Path("/sys/class/net")/failed).exists():
+                        retry_after.pop(failed,None)
+                new=usb_upgrade()
+                if new and new==candidate:
+                    return
+                candidate=new
+            report(mode,True,"Ethernet → "+("built-in" if builtin else "USB")+" hotspot · Miami VPN")
             time.sleep(5)
 
 

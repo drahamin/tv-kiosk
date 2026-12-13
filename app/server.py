@@ -24,6 +24,7 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 port_control = runpy.run_path(str(ROOT / "app/ethernet_vpn.py"))
+radio_inventory = runpy.run_path(str(ROOT / "scripts/wifi_radios.py"))["public_inventory"]
 tail_control = runpy.run_path(str(ROOT / "app/tail_admin.py"))
 software_snapshot = runpy.run_path(str(ROOT / "app/software.py"))["snapshot"]
 HARDWARE_PROFILE = os.environ.get("KIOSK_HARDWARE_PROFILE", "multi").strip().lower()
@@ -604,6 +605,12 @@ def ethernet_panel(session):
     info = port_control["status"]()
     enabled = info["ethernet_vpn_ready"]
     mode = info["ethernet_vpn"]
+    radio_states={"capable":"Hotspot capable","unknown":"Unknown","unavailable":"Unavailable","storage":"USB storage mode",
+                  "no-interface":"Check driver","no-ap":"No AP mode","incompatible":"Requires 2.4 GHz and WPA2"}
+    adapters="".join("<li>"+html.escape(" · ".join(filter(None,[
+        "USB" if r["kind"]=="usb" else "Built-in",r["name"],r["driver"],r["usb"],
+        r["bands"]+" GHz" if r["bands"] else "",radio_states[r["status"]]])))+"</li>"
+        for r in radio_inventory())
     ap=info.get("sharing_v")=="1"
     radios="".join(f'<option value="{key}"{" selected" if info.get("sharing_radio")==key else ""}>{html.escape(label)}</option>'
                    for key,label in port_control["RADIOS"].items())
@@ -624,6 +631,8 @@ def ethernet_panel(session):
     <form class="body" method="post" action="/admin/ethernet-vpn">
     <input type="hidden" name="csrf" value="{session['csrf']}">
     <strong>{html.escape(info['ethernet_vpn_status'])}</strong>
+    <h3>Wi-Fi adapters</h3><ul>{adapters or '<li>No radio reported</li>'}</ul>
+    <p>Hotspots use 2.4 GHz. Capability does not mean sharing is active.</p>
     <p>Internet only blocks private networks. Full access includes Miami and the local network.</p>
     {sharing}
     <label>Access<select name="mode">{choices}</select></label>

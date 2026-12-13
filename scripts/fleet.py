@@ -26,6 +26,7 @@ import ethernet_vpn
 import tail_admin
 sys.path.insert(0,str(ROOT/"scripts"))
 import kiosk_envelope as envelope
+import wifi_radios
 
 STATE = Path.home() / ".config/tv-kiosk"
 MANAGER = "MCowBQYDK2VwAyEAUe34tLYggHi+VlHtAdEGHLkDSFMcgUM8dW/syOqKjAQ="
@@ -168,7 +169,7 @@ def report():
         ram=f"{int(mem[1])//1024} MB available" if mem else "", uptime=read("/proc/uptime").split(".")[0]+" s",
         temp=f"{int(temp)/1000:.1f} °C" if temp.isdigit() else "",
         hdmi=hdmi.get("ports",""), result=sw["update_state"],
-        browser=sw["browser"],
+        browser=sw["browser"],wifi_radios=wifi_radios.public_inventory(),
         maintenance=status("is-active","tv-kiosk-maintenance.service","tv-kiosk-mom-maintenance.service").splitlines(),
         hdmi1=outputs[0]["primary"],hdmi2=outputs[1]["primary"] if cfg.get("secondary_display_enabled") else "Disabled",
         zoom1=cfg.get("zoom_percent",100),zoom2=cfg.get("secondary_zoom_percent",100))

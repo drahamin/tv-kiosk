@@ -11,6 +11,31 @@ spec.loader.exec_module(port)
 
 
 class PortTests(unittest.TestCase):
+    def test_radio_inventory(self):
+        import runpy
+        inventory=runpy.run_path(str(Path(port.__file__).with_name("wifi_radios.py")))["inventory"]
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            for name,product in (("wlan2",None),("wlx123456789012","b812"),("wlan1","8812"),("wlan3","abcd")):
+                net=root/"class/net"/name
+                (net/"phy80211").mkdir(parents=True)
+                device=root/"devices"/name
+                device.mkdir(parents=True)
+                (net/"device").symlink_to(device)
+                if product:
+                    (device/"idVendor").write_text("0bda")
+                    (device/"idProduct").write_text(product)
+            def query(dev):
+                return ["30 (disconnected)","no" if dev=="wlan3" else "yes","yes","yes","yes"]
+            rows=inventory(root,query)
+            self.assertEqual({r["usb"] for r in rows if r["kind"]=="usb"},{"0bda:b812","0bda:8812","0bda:abcd"})
+            with patch.object(port,"inventory",return_value=rows):
+                self.assertEqual(port.choose("builtin",list(port.radios())),"wlan2")
+                self.assertNotIn(("usb","wlan3"),list(port.radios()))
+                with patch.dict(port.retry_after,{"wlx123456789012":float("inf"),"wlan1":float("inf")}):
+                    self.assertEqual(port.choose("auto",list(port.radios())),"wlan2")
+                    with self.assertRaises(ValueError):
+                        port.choose("usb",list(port.radios()))
     def test_ap_selection_and_unplug(self):
         available=[("builtin","wlan0"),("usb","wlx00112233")]
         self.assertEqual(port.choose("auto",available),"wlx00112233")
@@ -20,6 +45,32 @@ class PortTests(unittest.TestCase):
             port.choose("usb",available[:1])
         with self.assertRaises(ValueError):
             port.choose("auto",[])
+
+    def test_hotplug_only_switches_to_idle_capable_adapter(self):
+        adapter=dict(name="wlan1",kind="usb",status="capable")
+        with patch.object(port,"inventory",return_value=[adapter]):
+            self.assertEqual(port.usb_upgrade(),"wlan1")
+            with patch.dict(port.retry_after,{"wlan1":0}):
+                self.assertIsNone(port.usb_upgrade())
+            adapter["busy"]=True
+            self.assertIsNone(port.usb_upgrade())
+            adapter.update(busy=False,status="no-ap")
+            self.assertIsNone(port.usb_upgrade())
+
+    def test_unbound_usb_and_no_hardware_address_in_report(self):
+        import runpy
+        funcs=runpy.run_path(str(Path(port.__file__).with_name("wifi_radios.py")))
+        with tempfile.TemporaryDirectory() as d:
+            dev=Path(d)/"bus/usb/devices/1-2"
+            dev.mkdir(parents=True)
+            (dev/"idVendor").write_text("0bda")
+            (dev/"idProduct").write_text("b812")
+            self.assertEqual(funcs["inventory"](Path(d))[0]["status"],"no-interface")
+            (dev/"idProduct").write_text("1a2b")
+            self.assertEqual(funcs["inventory"](Path(d))[0]["status"],"storage")
+        public=funcs["public_inventory"]
+        with patch.dict(public.__globals__,inventory=lambda:[dict(name="wlxabcdef012345")]):
+            self.assertEqual(public()[0]["name"],"USB Wi-Fi")
 
     def test_fail_closed_when_miami_route_lost(self):
         import json
