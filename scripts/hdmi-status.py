@@ -178,6 +178,30 @@ def card_action(action, offset, runtime, state=STATE, now=None):
         now = time.monotonic() if now is None else now
         marker = state / f"tv-remote-card-{offset}.json"
 
+        if action.startswith("key:"):
+            keys = {"previous_page":("ArrowLeft",37),"next_page":("ArrowRight",39),
+                    "up":("ArrowUp",38),"down":("ArrowDown",40),"select":("Enter",13),
+                    "close_panel":("Escape",27),"toggle_panel":("ContextMenu",93),
+                    "play_pause":(" ",32),"zoom_in":("ArrowUp",38),"zoom_out":("ArrowDown",40)}
+            name=action[4:]
+            if name not in keys:
+                return False
+            check = """(() => {if (document.visibilityState!=='visible'||location.origin!==%s||
+              /^\\/(admin|setup|login|auth)(\\/|$)/.test(location.pathname)) return 'blocked';
+              return document.getElementById('tvControlPanel')?.hidden ? 'closed':'ready';})()""" % json.dumps(origin)
+            result=runtime["websocket_command"](ws.geturl(),"Runtime.evaluate",
+                {"expression":check,"returnByValue":True},timeout=0.7).get("result",{}).get("value")
+            if result not in ("closed","ready"):
+                return False
+            if name=="select" and result=="closed":
+                name="toggle_panel"
+            key,vk=keys[name]
+            for event in ("keyDown","keyUp"):
+                runtime["websocket_command"](ws.geturl(),"Input.dispatchKeyEvent",
+                    dict(type=event,key=key,code="Space" if key==" " else key,
+                         windowsVirtualKeyCode=vk,nativeVirtualKeyCode=vk),timeout=0.7)
+            return True
+
         def show(title="", rows=(), hint="", close=False, require=False):
             expr = show_expression(origin, title, rows, hint, close, require)
             reply = runtime["websocket_command"](ws.geturl(), "Runtime.evaluate",
@@ -236,7 +260,7 @@ def card_action(action, offset, runtime, state=STATE, now=None):
                 v = values(state)
                 rows = [("HDMI ports", v["picture_ports"]), ("CEC adapter", v["remote_adapter"]),
                         ("Last mapped button", v["remote_last_button"]), ("Picture recovery", v["picture_recovery"])]
-                shown = show("HDMI & Remote", rows, "Right opens Local Pi. Back closes this card.")
+                shown = show("HDMI & Remote", rows, "Left: Samsung button test · Right: Local Pi · Back: close")
             elif action == "pi":
                 shown = show("Local Pi", pi_rows(), "Back closes this card.")
             else:
@@ -244,7 +268,7 @@ def card_action(action, offset, runtime, state=STATE, now=None):
             if shown:
                 write_card(action)
             return shown
-        if action not in ("arm", "confirm", "pick_update", "pick_reboot","left"):
+        if action not in ("arm", "confirm", "pick_update", "pick_reboot","left","testkey"):
             return False
         try:
             card = json.loads(read_data(marker))
@@ -291,7 +315,16 @@ def card_action(action, offset, runtime, state=STATE, now=None):
                 sites.backup(path,raw)
                 sites.store(path,cfg)
             return True
-        if action=="left":
+        if (card.get("kind")=="hdmi" and action=="left") or (card.get("kind")=="tester" and action=="testkey"):
+            count=card.get("count",0)+int(action=="testkey")
+            value=read_data(state/f"remote-test-{offset}.status",100).strip() if count else "Press a button"
+            rows=[("Accepted presses",str(count)),("Input",value),("Display",f"HDMI {offset+1}")]
+            if show("Samsung · Button test",rows,"Back exits · No dashboard or system actions while testing",require=True):
+                write_card("tester",count=count)
+                return True
+            marker.unlink(missing_ok=True)
+            return False
+        if action in ("left","testkey"):
             return False
         if card.get("kind") == "hdmi" and action == "confirm":
             if show("Local Pi", pi_rows(), "Back closes this card.", require=True):

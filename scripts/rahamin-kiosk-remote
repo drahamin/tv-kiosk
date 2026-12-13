@@ -16,6 +16,10 @@ write_status() {
 }
 
 find_cec_device() {
+  case "${PITV_CEC_PORT:-}" in
+    0|1) [ -c "/dev/cec$PITV_CEC_PORT" ] || return 1
+         echo "/dev/cec$PITV_CEC_PORT"; return ;;
+  esac
   fallback=
   device_count=0
   for device in /dev/cec*; do
@@ -60,6 +64,28 @@ send_control_key() {
 }
 
 cec_action() {
+  # Unknown labels vary between libCEC versions. Decode hex user-control
+  # codes only on key-press lines, never CEC traffic or power/volume events.
+  case "$1" in *"key pressed:"*) ;; *) return ;; esac
+  case "$1" in
+    *"key pressed: "*[Rr][Ee][Dd]*|*"key pressed: "*[Gg][Rr][Ee][Ee][Nn]*|*"key pressed: "*[Bb][Ll][Uu][Ee]*|*"key pressed: "*[Yy][Ee][Ll][Ll][Oo][Ww]*) ;;
+    *"key pressed: unknown ("*|*"key pressed: function ("*|*"key pressed: ("*|*"key pressed: unrecognized ("*)
+      code=${1##*(}
+      code=${code%%)*}
+      case "${code#0x}" in
+        00|0|2b|2B) echo select; return ;;
+        01|1) echo up; return ;;
+        02|2) echo down; return ;;
+        03|3|37) echo previous_page; return ;;
+        04|4|38) echo next_page; return ;;
+        d|D|0d|0D) echo close_panel; return ;;
+        20|45|64) echo zoom_reset; return ;;
+        30|49|4b|4B) echo zoom_in; return ;;
+        31|48|4c|4C) echo zoom_out; return ;;
+        35) echo toggle_panel; return ;;
+        44|46|60|61) echo play_pause; return ;;
+      esac ;;
+  esac
   case "$1" in
     # If the television forwards Back, close only an open dashboard panel.
     # Home and Menu are never mapped.
@@ -85,15 +111,40 @@ cec_action() {
   esac
 }
 
+learn_remote() {
+  case "$1" in
+    *"key pressed: play/pause"*|*"key pressed: play pause"*|*"key pressed: "*" (61)"*|*"key pressed: "*" (0x61)"*) hint=smart ;;
+    *"key pressed: number"[0-9]*|*"key pressed: rewind"*|*"key pressed: fast forward"*|*"key pressed: stop"*) hint=classic ;;
+    *) return 0 ;;
+  esac
+  if [ "${last_hint:-}" = "$hint" ]; then
+    detected=$hint
+  else
+    detected=auto
+    last_hint=$hint
+  fi
+  write_status "remote-detected-${PITV_CEC_PORT:-0}" "$detected"
+}
+
 remote_settings() {
   remote_enabled=on
   repeat_ms=350
+  profile=auto
+  if [ -f "$STATE_DIR/remote-profile" ]; then
+    read -r profile < "$STATE_DIR/remote-profile" || profile=auto
+  fi
+  if [ "$profile" = auto ]; then profile=${detected:-auto}; fi
+  case "$profile:$action" in
+    classic:toggle_panel|smart:play_pause) action=kiosk_home; profile_picker=yes ;;
+    *) profile_picker=no ;;
+  esac
   [ -f "$STATE_DIR/remote-controls" ] || return 0
   # Never source configuration as shell code. Only known shortcuts can run.
   read -r enabled delay red green yellow blue extra < "$STATE_DIR/remote-controls" || return 0
   [ -z "$extra" ] || return 0
   case "$delay" in 250|350|600) repeat_ms=$delay ;; esac
   if [ "$enabled" = off ]; then remote_enabled=off; return 0; fi
+  [ "$profile_picker" = no ] || return 0
   case "$action" in
     kiosk_home) mapped=$red ;;
     status_menu) mapped=$green ;;
@@ -130,6 +181,7 @@ status_card() {
       fi
       ;;
   esac
+  case "${PITV_CEC_PORT:-}" in 0|1) card_offset=$PITV_CEC_PORT ;; esac
   status_helper=${KIOSK_STATUS_HELPER:-/opt/tv-kiosk/scripts/hdmi-status.py}
   [ -f "$status_helper" ] || return 1
   timeout 6 python3 "$status_helper" "$1" "$card_offset"
@@ -158,6 +210,22 @@ send_action() {
         status_card confirm && return 0
       } ;;
   esac
+  if [ -n "${PITV_CEC_PORT:-}" ]; then
+    if [ "$PITV_CEC_PORT" = 1 ]; then
+      case "$1" in
+        select) panel_action select_or_open && return 0 ;;
+        up) panel_action previous_control && return 0 ;;
+        down) panel_action next_control && return 0 ;;
+        previous_page) panel_action decrease && return 0 ;;
+        next_page) panel_action increase && return 0 ;;
+        toggle_panel) panel_action toggle && return 0 ;;
+        close_panel) panel_action close && return 0 ;;
+      esac
+    fi
+    if [ "$1" = zoom_reset ]; then send_control_key 0; return 0; fi
+    status_card "key:$1" || :
+    return 0
+  fi
   # With the verified secondary HDMI input, don't send a Wayland key or
   # rotate the primary playlist when the dashboard panel is closed.
   case "$KIOSK_VARIANT" in
@@ -221,6 +289,23 @@ run_cec_listener() {
   fi
 }
 
+accept_press() {
+  # Compare input arrival times, not the time after a slow overlay finished.
+  # Suppress held/repeated frames until release or a quiet gap.
+  gap=$((now_ms - ${held_action_ms:-0}))
+  held_action_ms=$now_ms
+  if [ "${held_action:-}" = "$physical" ] && [ "$gap" -ge 0 ] && [ "$gap" -lt 950 ]; then
+    return 1
+  fi
+  held_action=$physical
+  elapsed=$((now_ms - ${last_action_ms:-0}))
+  if [ "${last_action:-}" = "$physical" ] && [ "$elapsed" -ge 0 ] && [ "$elapsed" -lt "$repeat_ms" ]; then
+    return 1
+  fi
+  last_action=$physical
+  last_action_ms=$now_ms
+}
+
 echo "Rahamin Kiosk Samsung remote listener starting"
 while :; do
   # Register passively as a playback device. Do not send libCEC's `as`
@@ -236,11 +321,24 @@ while :; do
   fi
   write_status cec-adapter.status "$cec_device"
   echo "Listening for Samsung remote commands on $cec_device"
-  run_cec_listener "$cec_device" </dev/null 2>&1 | while IFS= read -r line; do
+  run_cec_listener "$cec_device" </dev/null 2>&1 |
+  while IFS= read -r frame; do
+    case "$frame" in
+      *"key pressed:"*|*"key released:"*) printf '%s %s\n' "$(date +%s%3N)" "$frame" ;;
+    esac
+  done | while read -r now_ms line; do
+    if [ -z "${detected:-}" ]; then
+      detected=auto
+      learned="$STATE_DIR/remote-detected-${PITV_CEC_PORT:-0}"
+      if [ -f "$learned" ]; then
+        read -r detected < "$learned" || detected=auto
+        case "$detected" in smart|classic) last_hint=$detected ;; *) detected=auto ;; esac
+      fi
+    fi
     case "$line" in
       # libCEC 6 and 7 format key events differently. Accept both forms and
       # suppress the duplicate detail/canonical pair emitted for each press.
-      *"key released: select ("*|*"key released: enter ("*|*"key released: display information ("*|*"key released: "*" (71)"*|*"key released: "*" (73)"*|*"key released: F1 (blue)"*|*"key released: F3 (yellow)"|*"key released: "*" (72)"*|*"key released: "*" (74)"*)
+      *"key released:"*)
         # A fresh press after a real release should not inherit hold suppression.
         held_action=
         ;;
@@ -258,27 +356,21 @@ while :; do
             esac
             physical=$color ;;
         esac
-        now_ms=$(date +%s%3N)
-        case "$physical" in
-          select|toggle_panel|Red|Green|Yellow|Blue)
-            # Suppress a held center/Info key even if libCEC repeats it more
-            # slowly than the standard duplicate-event window. Some TVs omit
-            # release lines, so a quiet interval also resets the hold.
-            if [ "${held_action:-}" = "$physical" ] && [ $((now_ms - ${held_action_ms:-0})) -lt 1600 ]; then
-              held_action_ms=$now_ms
-              continue
-            fi
-            held_action=$physical
-            held_action_ms=$now_ms
-            ;;
-        esac
-        if [ "${last_action:-}" = "$physical" ] && [ $((now_ms - ${last_action_ms:-0})) -lt "$repeat_ms" ]; then
+        accept_press || continue
+        stamp=$(date -u '+%Y-%m-%d %H:%M:%SZ')
+        learn_remote "$line"
+        write_status remote-last.status "$physical → $action | $stamp · ${detected:-auto}"
+        test_port=${PITV_CEC_PORT:-0}
+        if [ -z "${PITV_CEC_PORT:-}" ] && [ "$cec_device" = "$KIOSK_PANEL_CEC_DEVICE" ]; then test_port=1; fi
+        if grep -Fq '"kind": "tester"' "$STATE_DIR/tv-remote-card-$test_port.json" 2>/dev/null; then
+          if [ "$physical" = close_panel ]; then
+            status_card close || :
+          else
+            write_status "remote-test-$test_port.status" "$physical → $action"
+            status_card testkey || :
+          fi
           continue
         fi
-        last_action=$physical
-        last_action_ms=$now_ms
-        stamp=$(date -u '+%Y-%m-%d %H:%M:%SZ')
-        write_status remote-last.status "$physical → $action | $stamp"
         [ "$action" != disabled ] || continue
         case "$action" in
           status_hdmi|status_pi|status_menu|kiosk_home) ;; # Opening a card should not erase the previous useful key.

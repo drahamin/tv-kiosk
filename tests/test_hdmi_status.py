@@ -98,6 +98,16 @@ class StatusTests(unittest.TestCase):
         self.assertFalse((self.state / "tv-remote-card-0.json").exists())
         self.assertFalse((self.state / "action-request").exists())
 
+    def test_samsung_tester_is_non_destructive(self):
+        self.assertTrue(self.act("hdmi"))
+        self.assertTrue(self.act("left",11))
+        (self.state/"remote-test-0.status").write_text("Green → status_menu")
+        self.assertTrue(self.act("testkey",12))
+        self.assertIn("status_menu",self.call.call_args.args[2]["expression"])
+        self.assertFalse(self.act("arm",13))
+        self.assertTrue(self.act("close",14))
+        self.assertFalse((self.state/"action-request").exists())
+
     def test_right_from_blue_falls_back_to_pi_without_arming_update(self):
         self.assertTrue(self.act("hdmi"))
         self.assertTrue(self.act("confirm", 11))

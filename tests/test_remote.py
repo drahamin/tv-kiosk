@@ -8,6 +8,47 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class RemoteControlTests(unittest.TestCase):
+    def test_numeric_cec_aliases_and_reserved_tv_buttons(self):
+        functions=(ROOT/"scripts/rahamin-kiosk-remote").read_text().split('echo "Rahamin Kiosk Samsung remote listener starting"')[0]
+        result=subprocess.run(["sh","-c",functions+"""
+for key in 00 01 02 03 04 0d 2b 30 31 35 61 71 72 73 74 09 34 40 41 42; do
+  cec_action "key pressed: unknown (0x$key)"
+done
+"""],text=True,capture_output=True,check=True)
+        self.assertEqual(result.stdout.splitlines(),"select up down previous_page next_page close_panel select zoom_in zoom_out toggle_panel play_pause status_hdmi kiosk_home status_menu status_pi".split())
+
+    def test_duplicate_frames_held_keys_and_second_tap(self):
+        functions=(ROOT/"scripts/rahamin-kiosk-remote").read_text().split('echo "Rahamin Kiosk Samsung remote listener starting"')[0]
+        script=functions+"""
+repeat_ms=350
+for physical in next_page up select Red play_pause; do
+  for now_ms in 10000 10004 10420 10900; do
+    accept_press && echo "$physical"
+  done
+  held_action=
+  now_ms=11500
+  accept_press && echo "$physical"
+done
+"""
+        result=subprocess.run(["sh","-c",script],text=True,capture_output=True,check=True)
+        self.assertEqual(result.stdout.splitlines(),[k for k in ("next_page","up","select","Red","play_pause") for _ in range(2)])
+
+    def test_learning_requires_two_samples_and_manual_wins(self):
+        functions=(ROOT/"scripts/rahamin-kiosk-remote").read_text().split('echo "Rahamin Kiosk Samsung remote listener starting"')[0]
+        with tempfile.TemporaryDirectory() as directory:
+            for manual,expected in [(False,"kiosk_home"),(True,"play_pause")]:
+                if manual:
+                    (Path(directory)/"remote-profile").write_text("classic\n")
+                result=subprocess.run(["sh","-c",functions+"""
+learn_remote 'key pressed: play/pause (44)'
+echo "$detected"
+learn_remote 'key pressed: play/pause (44)'
+action=play_pause
+remote_settings
+echo "$detected $action"
+"""],env={"KIOSK_STATE_DIR":directory},text=True,capture_output=True,check=True)
+                self.assertEqual(result.stdout.splitlines(),["auto","smart "+expected])
+
     def test_addressed_adapter_outranks_earlier_bus_scan(self):
         source = (ROOT / "scripts" / "rahamin-kiosk-remote").read_text(encoding="utf-8")
         functions = source.split('echo "Rahamin Kiosk Samsung remote listener starting"', 1)[0]

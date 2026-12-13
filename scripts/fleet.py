@@ -149,10 +149,12 @@ def report():
         key:raw.get(key,"auto") for key in ("resolution1","resolution2")}
     sw = software.snapshot(STATE)
     samsung = read(STATE/"remote-controls")
+    profile = read(STATE/"remote-profile")
     if not REMOTE_PATTERN.fullmatch(samsung):
         samsung = REMOTE_DEFAULT
     return dict(**modes, **ethernet_vpn.status(), **tail_admin.status(), tailscale_enroll="v1", software=sw, extra_sites="v1", name=socket.gethostname(), version=version, checked=sw.get("checked",0), updated=installed,
-        samsung=samsung,samsung_last=read(STATE/"remote-last.status","")[:100],
+        samsung=samsung,samsung_profile=profile if profile in ("classic","smart") else "auto",
+        samsung_last=read(STATE/"remote-last.status","")[:100],
         model=read("/proc/device-tree/model"), disk=f"{shutil.disk_usage('/').free//1048576} MB free",
         ram=f"{int(mem[1])//1024} MB available" if mem else "", uptime=read("/proc/uptime").split(".")[0]+" s",
         temp=f"{int(temp)/1000:.1f} °C" if temp.isdigit() else "",
@@ -205,6 +207,12 @@ def preview(port):
 
 
 def apply(job, attachments=None):
+    profile=re.fullmatch("samsung-profile:(auto|classic|smart):[0-9a-f]{32}",job)
+    if profile:
+        with tempfile.NamedTemporaryFile(dir=STATE,mode="w",delete=False) as f:
+            f.write(profile[1]+"\n")
+        os.replace(f.name,STATE/"remote-profile")
+        return "Samsung profile: "+profile[1]
     enrollment = re.fullmatch(r"tsenroll:([A-Za-z0-9+/=]{20,1600}):[a-f0-9]{32}",job)
     if enrollment:
         if tail_admin.status()["tailscale_ip"]:

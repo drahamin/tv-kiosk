@@ -378,6 +378,21 @@ case "${KIOSK_VARIANT:-auto}:$HARDWARE_MODEL" in
 esac
 REMOTE_UNIT="/home/$KIOSK_USER/.config/systemd/user/tv-kiosk-remote.service"
 REMOTE_CHANGED=false
+# Older dual-output Miami installations pinned each HDMI via separate scripts.
+# Keep both units and port assignments but use a single input decoder.
+PRIMARY_CEC="/home/$KIOSK_USER/.config/systemd/user/tv-kiosk-miami-cec.service"
+if grep -Fq 'miami-tv-cec.py listen' "$PRIMARY_CEC" 2>/dev/null &&
+   grep -Fq 'miami-tv-cec.py secondary' "$REMOTE_UNIT.d/90-miami-display-routing.conf" 2>/dev/null; then
+  for port in 0 1; do
+    unit=$PRIMARY_CEC
+    if [ "$port" = 1 ]; then unit=$REMOTE_UNIT; fi
+    install -d -o "$KIOSK_USER" -g "$KIOSK_USER" -m 0755 "$unit.d"
+    if ! cmp -s "$APP_DIR/systemd/pitv-cec-$port.conf" "$unit.d/95-pitv-port.conf"; then
+      install -m 0644 -o "$KIOSK_USER" -g "$KIOSK_USER" "$APP_DIR/systemd/pitv-cec-$port.conf" "$unit.d/95-pitv-port.conf"
+      REMOTE_CHANGED=true
+    fi
+  done
+fi
 if ! cmp -s "$APP_DIR/systemd/tv-kiosk-remote.service" "$REMOTE_UNIT"; then
   install -m 0644 -o "$KIOSK_USER" -g "$KIOSK_USER" "$APP_DIR/systemd/tv-kiosk-remote.service" "$REMOTE_UNIT"
   REMOTE_CHANGED=true

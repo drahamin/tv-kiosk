@@ -577,17 +577,21 @@ SHORTCUTS = {"kiosk_home":"Choose dashboard", "status_menu":"Update & reboot men
              "toggle_panel":"Dashboard controls","close_panel":"Close controls",
              "play_pause":"Play / pause","zoom_reset":"Reset browser zoom","disabled":"No action"}
 SPEEDS = {"250":"Fast","350":"Standard","600":"Slow"}
+PROFILES = {"auto":"Auto · learn from buttons","classic":"Samsung Classic · Info","smart":"Samsung Smart Remote · Play/Pause"}
 
 
 def save_remote(form):
+    profile = form.get("profile","auto")
     values = [form.get(key) for key in COLORS]
     speed = form.get("speed")
     enabled = form.get("enabled","off")
     if form.get("restore") == "yes":
+        profile = "auto"
         values, speed, enabled = list(COLORS.values()), "350", "on"
-    if speed not in SPEEDS or enabled not in ("on","off") or any(v not in SHORTCUTS for v in values):
+    if profile not in PROFILES or speed not in SPEEDS or enabled not in ("on","off") or any(v not in SHORTCUTS for v in values):
         raise ValueError("Choose a supported Samsung shortcut and repeat speed.")
     atomic_text_write(STATE_DIR/"remote-controls"," ".join([enabled,speed,*values])+"\n")
+    atomic_text_write(STATE_DIR/"remote-profile",profile+"\n")
 
 
 def ethernet_panel(session):
@@ -621,6 +625,18 @@ def ethernet_panel(session):
 
 
 def remote_panel(session):
+    hints=[]
+    for offset in range(2):
+        try:
+            value=(STATE_DIR/f"remote-detected-{offset}").read_text().strip()
+            if value in ("classic","smart"):
+                hints.append(f"HDMI {offset+1}: likely {value.title()}")
+        except OSError:
+            pass
+    try:
+        profile=(STATE_DIR/"remote-profile").read_text().strip()
+    except OSError:
+        profile="auto"
     try:
         enabled, speed, *values = (STATE_DIR/"remote-controls").read_text().split()
         if len(values)!=4 or speed not in SPEEDS or any(v not in SHORTCUTS for v in values):
@@ -639,8 +655,11 @@ def remote_panel(session):
     return f'''<form method="post" action="/admin/remote" id="samsung">
     <h3>Samsung remote · Anynet+ (HDMI-CEC)</h3>
     <p>Last input: {html.escape(last)}</p>
+    <p>{" · ".join(hints) or "Model unknown · using standard keys in Auto"}. Auto learns from key patterns, not a model ID.</p>
     <div class="grid"><label class="check"><input type="checkbox" name="enabled"{" checked" if enabled=="on" else ""}>Enable remote input</label>
+    {choices("profile","Remote type",PROFILES,profile)}
     {choices("speed","Button repeat speed",SPEEDS,speed)}{controls}</div>
+    <p>Classic uses Info and Smart uses Play/Pause to choose a dashboard. Auto keeps their original actions. Use arrows, OK and Back.</p>
     <p>On a Samsung Smart Remote, press 123 / colors, then choose a color. Only keys forwarded by the TV work. Back closes controls.</p>
     <div class="actions"><button class="secondary" name="restore" value="yes" type="submit">Restore defaults</button>
     <button type="submit">Save remote settings</button></div></form>'''
