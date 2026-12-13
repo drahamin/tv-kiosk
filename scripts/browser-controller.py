@@ -832,6 +832,23 @@ def hdmi_links():
     return links
 
 
+def link_label(name, links):
+    if name not in links:
+        return "Unknown"
+    if links[name]:
+        return "TV detected"
+    for port in DRM_CONNECTORS.glob("card*-" + name):
+        try:
+            state = (port / "status").read_text().strip()
+            if state == "disconnected":
+                return "Disconnected"
+            if state == "connected":
+                return "Connected, invalid EDID" if (port / "edid").read_bytes() else "Connected, no EDID"
+        except OSError:
+            continue
+    return "No HDMI handshake"
+
+
 def current_hdmi_modes():
     """Return actual current modes, not merely preferred EDID modes."""
     try:
@@ -919,7 +936,7 @@ class HdmiPictureRecovery:
         rows = []
         for name in MOM_OUTPUTS:
             if name in links or modes is not None and name in modes:
-                link = "TV detected" if links.get(name) is True else "No HDMI handshake" if name in links else "Unknown"
+                link = link_label(name, links)
                 mode = (modes or {}).get(name) or "No current mode"
                 rows.append(f"{name}: {link} · {mode}")
         payload = {"ports": " | ".join(rows) or "Unavailable", "recovery": self.last_recovery}
@@ -982,7 +999,7 @@ class MomHotplugRecovery:
         self.observed = None
         self.samples = 0
 
-    def ready(self, now):
+    def ready(self, now, selected=None, dual=False):
         if now < self.next_probe:
             return False
         self.next_probe = now + MOM_HOTPLUG_PROBE_SECONDS
@@ -996,6 +1013,10 @@ class MomHotplugRecovery:
         # EDID or a momentary zero-output read, can arm another attempt.
         if len(physical) == 1:
             self.attempted = False
+            if dual or (selected and selected not in physical):
+                return physical.issubset({item["name"] for item in display_outputs()})
+        if dual:
+            return False
         if self.attempted or now < self.retry_after or physical != frozenset(MOM_OUTPUTS):
             return False
         available = {item["name"] for item in display_outputs()}
@@ -1005,8 +1026,17 @@ class MomHotplugRecovery:
         return True
 
 
+def mom_single_config(config, selected):
+    """A Samsung can expose only the selected input. Keep port assignments."""
+    if (selected == "HDMI-A-2" and config.get("secondary_display_enabled")
+            and config.get("secondary_display_url")):
+        return dict(config, zoom_percent=config.get("secondary_zoom_percent", 100),
+                    pages=[dict(name="HDMI 2", url=config["secondary_display_url"])])
+    return config
+
+
 def mom_display_plan(config, *, allow_dual=True):
-    """Mirror the proven A1/A2 layout, or keep Miami on the one real output."""
+    """Place dashboards on the available physical outputs."""
     if not dual_hdmi_capable():
         return None, []
     physical = mom_physical_hdmi()
@@ -1281,6 +1311,8 @@ def supervise():
                 mom_dual_failed = True
                 selected, outputs = mom_display_plan(launch_config, allow_dual=False)
                 dual = False
+        if mom_hotplug is not None and not dual:
+            launch_config = mom_single_config(launch_config, selected)
         if process is None:
             process = launch_chromium(
                 launch_config["zoom_percent"],
@@ -1320,6 +1352,8 @@ def supervise():
             while running and process.poll() is None:
                 hdmi_recovery.tick(time.monotonic())
                 raw_config = load_config()
+                if mom_hotplug is not None and not dual:
+                    raw_config = mom_single_config(raw_config, selected)
                 config = resolved_config(raw_config)
                 if secondary_process is not None and secondary_process.poll() is not None:
                     if KIOSK_VARIANT == "mom":
@@ -1339,11 +1373,11 @@ def supervise():
                         mom_hotplug = MomHotplugRecovery()
                     break
                 if (
-                    mom_hotplug is not None and not dual and
+                    mom_hotplug is not None and
                     raw_config.get("secondary_display_enabled") and
-                    mom_hotplug.ready(time.monotonic())
+                    mom_hotplug.ready(time.monotonic(), selected, dual)
                 ):
-                    print("Both Mom HDMI inputs are ready; reloading the dual layout", flush=True)
+                    print("Stable HDMI change; reloading assigned dashboards", flush=True)
                     mom_dual_failed = False
                     break
                 if dual and config["secondary_display_url"] != secondary_url:

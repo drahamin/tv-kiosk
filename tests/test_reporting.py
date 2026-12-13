@@ -11,6 +11,18 @@ spec.loader.exec_module(agent)
 
 
 class Routes(unittest.TestCase):
+    def test_preserve_known_single_route_on_initial_probe_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(agent,"STATE",Path(tmp)), \
+                patch.object(agent,"mom_route",return_value=None):
+            path = Path(tmp)/"kiosk.json"
+            agent.sites.store(path,dict(pages=[dict(url=agent.sites.EDGE["miami"])],
+                                        secondary_display_enabled=False))
+            agent.migrate_mom()
+            cfg = agent.json.loads(path.read_text())
+            self.assertTrue(cfg["secondary_display_enabled"])
+            self.assertEqual(cfg["pages"][0]["url"],agent.sites.EDGE["miami"])
+            self.assertEqual(cfg["secondary_display_url"],agent.sites.LOCAL["baiamonte"])
+
     def test_first_migration_can_enable_secondary_while_it_retries(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(agent,"STATE",Path(tmp)), \
              patch.object(agent,"mom_route",side_effect={"miami":agent.sites.EDGE["miami"]}.get):

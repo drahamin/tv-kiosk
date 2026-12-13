@@ -21,6 +21,7 @@ if not (ROOT / ".git").exists():
     ROOT = Path(__file__).resolve().parents[1]
 sys.path.append(str(ROOT / "app"))
 import sites
+import software
 sys.path.insert(0,str(ROOT/"scripts"))
 import kiosk_envelope as envelope
 
@@ -72,9 +73,16 @@ def mom_route(site):
     return None
 
 
-def mom_layout(cfg, *, initial=False):
+def mom_layout(cfg, *, initial=False, existing=""):
     names = [output["primary"] for output in cfg["outputs"]]
     routes = {site: mom_route(site) for site in set(names)}
+    if initial and not routes[names[0]]:
+        # Preserve a previously configured single dashboard without depending
+        # on the current HTML title or replacing an arbitrary legacy playlist.
+        for url in sites.routes(names[0]):
+            if url.rstrip("/") == existing.rstrip("/"):
+                routes[names[0]] = url
+                break
     if not routes[names[0]] or (not initial and not routes[names[1]]):
         raise ValueError("Waiting for requested dashboard")
     cfg["secondary_display_enabled"] = True
@@ -97,7 +105,9 @@ def migrate_mom():
         cfg["outputs"][0]["primary"] = "miami"
         cfg["outputs"][1]["primary"] = "baiamonte"
         cfg = sites.normalize(cfg)
-    ready = mom_layout(cfg, initial=not raw.get("mom_single_sites"))
+    enabled = [p for p in raw.get("pages",[]) if p.get("enabled",True)]
+    existing = enabled[0].get("url","") if len(enabled)==1 else ""
+    ready = mom_layout(cfg, initial=not raw.get("mom_single_sites"), existing=existing)
     if ready != raw:
         with sites.lock(path):
             if json.loads(path.read_text()) == raw:
@@ -127,20 +137,16 @@ def report():
     except (OSError, subprocess.SubprocessError):
         version = "Unknown"
     hdmi = state_object("hdmi-status.json")
-    result = status("show","tv-kiosk-update.service","--property=Result","--value")
-    log = read(STATE/"update.log")
-    if "update skipped" in log or "No Git origin" in log:
-        result = "Skipped"
-    checked = int((STATE/"update.log").stat().st_mtime) if (STATE/"update.log").exists() else 0
     installed = int((ROOT/".git/logs/HEAD").stat().st_mtime) if (ROOT/".git/logs/HEAD").exists() else 0
     modes = {} if os.getenv("KIOSK_HARDWARE_PROFILE") == "zero" else {
         key:raw.get(key,"auto") for key in ("resolution1","resolution2")}
-    return dict(**modes, extra_sites="v1", name=socket.gethostname(), version=version, checked=checked, updated=installed,
+    sw = software.snapshot(STATE)
+    return dict(**modes, software=sw, extra_sites="v1", name=socket.gethostname(), version=version, checked=sw.get("checked",0), updated=installed,
         model=read("/proc/device-tree/model"), disk=f"{shutil.disk_usage('/').free//1048576} MB free",
         ram=f"{int(mem[1])//1024} MB available" if mem else "", uptime=read("/proc/uptime").split(".")[0]+" s",
         temp=f"{int(temp)/1000:.1f} °C" if temp.isdigit() else "",
-        hdmi=hdmi.get("ports",""), result=result if checked else "Not checked",
-        browser=status("--user","is-active","tv-kiosk-browser.service"),
+        hdmi=hdmi.get("ports",""), result=sw["update_state"],
+        browser=sw["browser"],
         maintenance=status("is-active","tv-kiosk-maintenance.service","tv-kiosk-mom-maintenance.service").splitlines(),
         hdmi1=outputs[0]["primary"],hdmi2=outputs[1]["primary"] if cfg.get("secondary_display_enabled") else "Disabled",
         zoom1=cfg.get("zoom_percent",100),zoom2=cfg.get("secondary_zoom_percent",100))

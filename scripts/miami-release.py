@@ -1,6 +1,8 @@
 """Fetch signed main releases only from Miami HA. stdout is the verified commit."""
 import base64
 import hashlib
+import io
+import zipfile
 from http.client import HTTPException
 import json
 import os
@@ -84,7 +86,11 @@ def get(origin, path, limit):
 
 
 def verified_release(origin, folder):
-    release = json.loads(get(origin, "/release", 4096))
+    return verify_manifest(get(origin, "/release", 4096), folder)
+
+
+def verify_manifest(raw, folder):
+    release = json.loads(raw)
     (folder/"public").write_bytes(base64.b64decode(fleet.MANAGER))
     (folder/"message").write_text(release["message"])
     (folder/"sig").write_bytes(base64.b64decode(release["signature"], validate=True))
@@ -97,6 +103,45 @@ def verified_release(origin, folder):
             or not re.fullmatch("[0-9a-f]{64}", digest)):
         raise ValueError("Invalid release")
     return commit, digest
+
+
+def unpack_offline(payload, folder):
+    """Only the unprivileged admin reads ZIPs. Never extract paths."""
+    if len(payload) > LIMIT + 65536:
+        raise ValueError("Package too large")
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        if sorted(archive.namelist()) != ["main.bundle", "release"]:
+            raise ValueError("Unexpected package contents")
+        for item in archive.infolist():
+            if item.compress_type != zipfile.ZIP_STORED or item.flag_bits & 1 or item.file_size > (
+                    4096 if item.filename == "release" else LIMIT):
+                raise ValueError("Invalid package format")
+        manifest = archive.read("release")
+        commit, digest = verify_manifest(manifest, folder)
+        bundle = archive.read("main.bundle")
+        if hashlib.sha256(bundle).hexdigest() != digest:
+            raise ValueError("Bundle checksum mismatch")
+        return commit, len(manifest).to_bytes(4,"big") + manifest + bundle
+
+
+def offline_target(path, folder, current):
+    # Reverify the exact bytes used by Git, even if staging changed after upload.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd,"rb") as stream:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("Invalid staging file")
+        path.unlink()
+        length = int.from_bytes(stream.read(4),"big")
+        if not 0 < length <= 4096:
+            raise ValueError("Invalid manifest size")
+        commit, digest = verify_manifest(stream.read(length), folder)
+        bundle = stream.read(LIMIT+1)
+        if len(bundle)>LIMIT or hashlib.sha256(bundle).hexdigest()!=digest:
+            raise ValueError("Invalid offline bundle")
+    if commit == current:
+        raise ValueError("Already installed")
+    (folder/"main.bundle").write_bytes(bundle)
+    return commit
 
 
 def fetch(origin, folder, current):
@@ -126,7 +171,14 @@ def recover(folder, current):
 def main(current):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        for origin in (fleet.LOCAL, CLOUD, fleet.EDGE):
+        pending = Path("/home/kiosk/.config/tv-kiosk/offline-update.pending")
+        for origin in (("offline",) if pending.exists() else (fleet.LOCAL, CLOUD, fleet.EDGE)):
+            if origin == "offline":
+                try:
+                    commit = offline_target(pending, folder, current)
+                except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+                    raise SystemExit("Offline package rejected") from None
+                break
             try:
                 commit = fetch(origin, folder, current)
                 break
@@ -146,6 +198,8 @@ def main(current):
                            check=True, timeout=90)
             if subprocess.check_output(["git","rev-parse","FETCH_HEAD"]).decode().strip() != commit:
                 raise SystemExit("Unexpected release commit")
+            if origin == "offline":
+                subprocess.run(["git","merge-base","--is-ancestor",current,commit],check=True,timeout=10)
         print(commit)
 
 

@@ -11,6 +11,8 @@ import secrets
 import shutil
 import socket
 import subprocess
+import tempfile
+import zipfile
 import threading
 import time
 from http.cookies import SimpleCookie
@@ -21,6 +23,7 @@ from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
+software_snapshot = runpy.run_path(str(ROOT / "app/software.py"))["snapshot"]
 HARDWARE_PROFILE = os.environ.get("KIOSK_HARDWARE_PROFILE", "multi").strip().lower()
 KIOSK_VARIANT = os.environ.get("KIOSK_VARIANT", "auto").strip().lower()
 
@@ -552,6 +555,38 @@ def stat_card(label, value, key=""):
     return f'<div class="stat"{f" data-status=\"{key}\"" if key else ""}><small>{html.escape(label)}</small><b>{html.escape(str(value))}</b></div>'
 
 
+def software_panel(snapshot):
+    info = software_snapshot(STATE_DIR)
+    keys = (("OS","os"), ("Kernel","kernel"), ("Browser package","browser_version"),
+            ("Browser","browser"), ("Admin","web"), ("Reporting timer","reporting"),
+            ("Remote","remote"), ("Proxy","proxy"), ("Update timer","updater"),
+            ("Last check result","update_state"), ("Last offered","offered"), ("Source","source"))
+    cards = stat_card("Installed",snapshot.get("commit","Unknown"))
+    cards += stat_card("Last check",time.strftime("%Y-%m-%d %H:%M UTC",time.gmtime(info["checked"])) if info.get("checked") else "—")
+    cards += "".join(stat_card(label,info.get(key,"—")) for label,key in keys)
+    history = "".join(f'<li><code>{item["version"]}</code> · {time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(item["at"]))}</li>'
+                      for item in info["history"])
+    return f'''<section class="card"><details class="body"><summary><strong>Software &amp; install history</strong> · {html.escape(info["update_state"])}</summary>
+    <div class="stats">{cards}</div><h3>Recent installations · newest first</h3>
+    <ol>{history or "<li>No local history recorded</li>"}</ol>
+    <h3>Offline update</h3><p>Download the signed ZIP from Miami Home Assistant. Choose it here without unzipping. Installing restarts the display.</p>
+    <input type="file" id="package" accept=".zip" aria-label="Signed kiosk update">
+    <button type="button" id="install-file">Verify &amp; install</button><p id="install-result" role="status"></p>
+    <script>
+    document.getElementById("install-file").onclick=async function(){{
+      const file=document.getElementById("package").files[0], result=document.getElementById("install-result");
+      if(!file || file.size>25231360){{result.textContent="Select a signed kiosk ZIP up to 24 MB.";return}}
+      if(!confirm("Install this signed update and restart the kiosk display?"))return;
+      this.disabled=true;result.textContent="Verifying…";
+      try{{const response=await fetch("/admin/offline-update",{{method:"POST",body:file,
+        headers:{{"X-Kiosk-CSRF":document.querySelector('input[name=csrf]').value}},redirect:"error"}});
+        result.textContent=await response.text();
+      }}catch{{result.textContent="Refresh the admin page to check the installed version."}}
+      finally{{this.disabled=false}}
+    }};
+    </script></details></section>'''
+
+
 def admin_page(config, session, message="", error=False, snapshot=None):
     checkin = "Waiting for first check-in"
     try:
@@ -618,6 +653,7 @@ def admin_page(config, session, message="", error=False, snapshot=None):
     content = f"""<main><section class="hero"><span class="eyebrow">PI TV KIOSK CONTROL CENTER</span><h1>{html.escape(kiosk_name)}</h1><p><strong>Hostname:</strong> {html.escape(hostname)}</p><p>Manage the playlist, test every source, review the Pi and network, and keep the display healthy.</p></section>{notice}
 <section class="card"><div class="card-head"><span class="eyebrow">LIVE OPERATIONS</span><h2>Kiosk status</h2></div><div class="body"><div class="stats" id="operations-stats">{operations}</div><div class="actions"><span class="note" id="status-time">Updated {html.escape(snapshot['timestamp'])}</span><button class="secondary" type="button" id="refresh-status">Refresh status</button><form method="post" action="/admin/action"><input type="hidden" name="csrf" value="{session['csrf']}"><input type="hidden" name="action" value="start-display"><button type="submit">Start display</button></form><form method="post" action="/admin/action"><input type="hidden" name="csrf" value="{session['csrf']}"><input type="hidden" name="action" value="stop-display"><button class="secondary" type="submit">Stop display</button></form><form method="post" action="/admin/restart-display"><input type="hidden" name="csrf" value="{session['csrf']}"><button type="submit">Restart display</button></form><form method="post" action="/admin/action"><input type="hidden" name="csrf" value="{session['csrf']}"><input type="hidden" name="action" value="force-update"><button class="gold" type="submit">Force update now</button></form><form method="post" action="/admin/action" onsubmit="return confirm('Reboot Pi TV Kiosk now?')"><input type="hidden" name="csrf" value="{session['csrf']}"><input type="hidden" name="action" value="reboot"><button class="danger" type="submit">Reboot Pi</button></form></div></div></section>
 <section class="card"><div class="card-head"><span class="eyebrow">DISPLAY DIAGNOSTICS</span><h2>HDMI &amp; Remote</h2></div><div class="body"><div class="stats">{hdmi_status}</div><p class="note">On compatible Samsung remotes: Red opens kiosk Home, Green opens Update &amp; Reboot, Yellow opens Local Pi, and Blue opens HDMI &amp; Remote. Back closes any status card.</p></div></section>
+{software_panel(snapshot)}
 {tv_keyboard}
 <section class="card"><div class="card-head"><span class="eyebrow">HARDWARE</span><h2>Raspberry Pi health</h2></div><div class="body"><div class="stats" id="hardware-stats">{hardware}</div></div></section>
 <section class="card"><div class="card-head"><span class="eyebrow">PI TV KIOSK · MIAMI SHORES RESIDENCE</span><h2>{checkin}</h2></div><div class="body"><details><summary>How to reconnect from your phone</summary><p>When Ethernet and saved Wi-Fi are unavailable, join the Pi-TV network shown on the TV. Use the password on screen and open <strong>http://10.42.0.1</strong>. Choose a network or type a hidden name. Saved networks remain available.</p></details></div></section>
@@ -754,8 +790,44 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             self.reply(500, "text/plain; charset=utf-8", f"Pi TV Kiosk error: {exc}\n")
 
+    def offline_upload(self):
+        session = self.require_session()
+        if not session:
+            return
+        if not hmac.compare_digest(self.headers.get("X-Kiosk-CSRF",""), session["csrf"]):
+            return self.reply(403,"text/plain","Refresh your admin session.")
+        try:
+            size = int(self.headers.get("Content-Length","0"))
+            if not 0 < size <= 24*1024**2+65536 or self.headers.get("Transfer-Encoding"):
+                return self.reply(413,"text/plain","Choose a signed kiosk ZIP up to 24 MB.")
+            if not Path("/etc/systemd/system/tv-kiosk-action.path").is_file():
+                return self.reply(503,"text/plain","Update service not installed.")
+            reader = runpy.run_path(str(ROOT/"scripts/miami-release.py"))
+            self.connection.settimeout(60)
+            with tempfile.TemporaryDirectory() as directory:
+                commit, blob = reader["unpack_offline"](self.rfile.read(size), Path(directory))
+            current = run_command(["git","-c",f"safe.directory={ROOT}","-C",str(ROOT),"rev-parse","HEAD"])
+            if commit == current:
+                return self.reply(409,"text/plain","Already installed.")
+            with tempfile.NamedTemporaryFile(dir=STATE_DIR) as tmp:
+                tmp.write(blob)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                os.link(tmp.name,STATE_DIR/"offline-update.pending")
+            if not ACTION_REQUEST_PATH.exists():
+                atomic_text_write(ACTION_REQUEST_PATH,"force-update\n")
+            return self.reply(202,"text/plain",f"Verified {commit[:7]}. Queued for forward-only installation. Refresh to check the result.")
+        except FileExistsError:
+            return self.reply(409,"text/plain","An update is already pending.")
+        except (ValueError,KeyError,TypeError,zipfile.BadZipFile,RuntimeError,subprocess.SubprocessError):
+            return self.reply(400,"text/plain","Invalid package, signature, or checksum.")
+        except OSError:
+            return self.reply(503,"text/plain","Unable to stage update. Check storage and service status.")
+
     def do_POST(self):
         path = urlparse(self.path).path.rstrip("/")
+        if path == "/admin/offline-update":
+            return self.offline_upload()
         try:
             form = self.form()
             if path == "/admin/login":

@@ -14,6 +14,30 @@ spec.loader.exec_module(controller)
 
 
 class MomDisplayReleaseTests(unittest.TestCase):
+    def test_connected_without_identification_is_not_disconnected(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(controller,"DRM_CONNECTORS",Path(tmp)):
+            port = Path(tmp)/"card1-HDMI-A-2"
+            port.mkdir()
+            (port/"edid").write_bytes(b"")
+            for state, label in [("disconnected","Disconnected"),("connected","Connected, no EDID")]:
+                (port/"status").write_text(state)
+                self.assertEqual(controller.link_label("HDMI-A-2",controller.hdmi_links()),label)
+
+    def test_single_tv_switch_keeps_secondary_assignment_and_scale(self):
+        cfg = dict(secondary_display_enabled=True,secondary_display_url="http://second/",
+                   secondary_zoom_percent=90,zoom_percent=100,pages=[dict(url="http://first/")])
+        on_second = controller.mom_single_config(cfg,"HDMI-A-2")
+        self.assertEqual(on_second["pages"][0]["url"],"http://second/")
+        self.assertEqual(on_second["zoom_percent"],90)
+        self.assertIs(controller.mom_single_config(cfg,"HDMI-A-1"),cfg)
+        self.assertEqual(cfg["pages"][0]["url"],"http://first/")
+        recovery = controller.MomHotplugRecovery()
+        with patch.object(controller,"mom_physical_hdmi",return_value={"HDMI-A-2"}), \
+                patch.object(controller,"display_outputs",return_value=[self.a2]):
+            self.assertFalse(recovery.ready(0,"HDMI-A-1"))
+            self.assertTrue(recovery.ready(5,"HDMI-A-1"))
+            self.assertFalse(recovery.ready(10,"HDMI-A-2"))
+
     def test_independent_resolutions_use_advertised_modes_and_actual_offset(self):
         modes = "".join(f"HDMI-A-{n}\n  3840x2160 px, 60.000000 Hz (preferred, current)\n"
                         "  1920x1080 px, 59.940000 Hz\n  1280x720 px, 60.000000 Hz\n" for n in (1,2))
@@ -164,7 +188,7 @@ class MomDisplayReleaseTests(unittest.TestCase):
 
         def physical():
             # A1 is forced-but-EDID-less until 6 seconds after the controller
-            # has loaded the original live Miami page on actual A2.
+            # has loaded the secondary dashboard on actual A2.
             return {physical_a2} if clock.now < 6 else {physical_a1, physical_a2}
 
         with (
@@ -185,6 +209,7 @@ class MomDisplayReleaseTests(unittest.TestCase):
             patch.object(controller, "place_dual_windows", return_value=True),
             patch.object(controller, "enforce_fullscreen"),
             patch.object(controller, "time", clock),
+            patch.object(controller, "page_reachable", return_value=True),
             patch.object(controller, "show_page", side_effect=show),
         ):
             controller.supervise()
