@@ -224,9 +224,9 @@ fi
 if { [ "${KIOSK_VARIANT:-auto}" = mom ] || { [ "${KIOSK_VARIANT:-auto}" = baiamonte ] && [ -s "$BAIAMONTE_EDGE_ENV" ]; }; } && ! command -v nginx >/dev/null 2>&1; then
   MOM_PACKAGE=nginx-light
 fi
-if ! command -v cec-client >/dev/null 2>&1 || ! command -v wtype >/dev/null 2>&1 || ! command -v labwc >/dev/null 2>&1 || ! command -v wlr-randr >/dev/null 2>&1 || ! command -v xdotool >/dev/null 2>&1 || ! command -v openvpn >/dev/null 2>&1 || ! dpkg-query -W -f='${Status}' network-manager-openvpn 2>/dev/null | grep -q 'install ok installed' || [ -n "$BROWSER_PACKAGE" ] || [ -n "$MOM_PACKAGE" ]; then
+if ! command -v cec-ctl >/dev/null 2>&1 || ! command -v cec-client >/dev/null 2>&1 || ! command -v wtype >/dev/null 2>&1 || ! command -v labwc >/dev/null 2>&1 || ! command -v wlr-randr >/dev/null 2>&1 || ! command -v xdotool >/dev/null 2>&1 || ! command -v openvpn >/dev/null 2>&1 || ! dpkg-query -W -f='${Status}' network-manager-openvpn 2>/dev/null | grep -q 'install ok installed' || [ -n "$BROWSER_PACKAGE" ] || [ -n "$MOM_PACKAGE" ]; then
   apt-get update
-  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cec-utils labwc network-manager-openvpn openvpn wlr-randr wtype xdotool $BROWSER_PACKAGE $MOM_PACKAGE
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cec-utils v4l-utils labwc network-manager-openvpn openvpn wlr-randr wtype xdotool $BROWSER_PACKAGE $MOM_PACKAGE
 fi
 
 # Pi Zero requires 2.4 GHz. Pi 4/5 kiosks prefer the less congested 5 GHz

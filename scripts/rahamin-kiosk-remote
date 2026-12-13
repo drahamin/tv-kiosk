@@ -306,6 +306,54 @@ accept_press() {
   last_action_ms=$now_ms
 }
 
+cec_health() {
+  # Read kernel state only. Never poll the TV or claim the active source.
+  LC_ALL=C timeout -k 2 5 cec-ctl -d "$1" 2>/dev/null | awk '
+    /Physical Address *:/ {addr=$NF}
+    /Logical Address Mask *:/ {mask=tolower($NF)}
+    END {
+      if (!addr || !mask) print "unknown"
+      else if (addr=="f.f.f.f" || addr=="0.0.0.0") print "offline"
+      else if (mask=="0x0000" || mask=="0x8000") print "unregistered"
+      else print "ready"
+    }'
+}
+
+watch_cec() {
+  unit=tv-kiosk-remote.service
+  [ "${PITV_CEC_PORT:-}" != 0 ] || unit=tv-kiosk-miami-cec.service
+  name="health-${1##*/}"
+  failures=0
+  previous=
+  # Per adapter, preserve the cooldown across systemd restarts in tmpfs.
+  cooldown="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/pitv-$name"
+  while sleep 20; do
+    health=$(cec_health "$1")
+    if [ "$health" != "$previous" ]; then
+      case "$health" in ready|offline) printf '0 0\n' > "$cooldown" ;; esac
+      write_status "$name.status" "$health"
+      previous=$health
+    fi
+    case "$health" in
+      ready|offline)
+        failures=0
+        continue ;;
+    esac
+    failures=$((failures+1))
+    [ "$failures" -ge 3 ] || continue
+    now=$(cut -d. -f1 /proc/uptime)
+    next=0
+    delay=0
+    if [ -f "$cooldown" ]; then read -r next delay < "$cooldown" || continue; fi
+    case "$next" in ''|*[!0-9]*) next=0 ;; esac
+    [ "$now" -ge "$next" ] || continue
+    case "$delay" in 90) delay=180 ;; 180|300) delay=300 ;; *) delay=90 ;; esac
+    printf '%s %s\n' "$((now+delay))" "$delay" > "$cooldown" || continue
+    echo "$1 CEC $health: retrying $unit (cooldown ${delay}s)" >&2
+    systemctl --user --no-block try-restart "$unit"
+  done
+}
+
 echo "Rahamin Kiosk Samsung remote listener starting"
 while :; do
   # Register passively as a playback device. Do not send libCEC's `as`
@@ -321,6 +369,11 @@ while :; do
   fi
   write_status cec-adapter.status "$cec_device"
   echo "Listening for Samsung remote commands on $cec_device"
+  watcher=
+  if command -v cec-ctl >/dev/null 2>&1 && [ -n "${INVOCATION_ID:-}" ]; then
+    watch_cec "$cec_device" &
+    watcher=$!
+  fi
   run_cec_listener "$cec_device" </dev/null 2>&1 |
   while IFS= read -r frame; do
     case "$frame" in
@@ -381,6 +434,10 @@ while :; do
         ;;
     esac
   done
+  if [ -n "$watcher" ]; then
+    kill "$watcher" 2>/dev/null || :
+    wait "$watcher" 2>/dev/null || :
+  fi
   write_status cec-adapter.status ""
   echo "HDMI-CEC listener stopped; retrying in 3 seconds" >&2
   sleep 3

@@ -879,8 +879,10 @@ def current_hdmi_modes():
 class HdmiPictureRecovery:
     """Recover only an assigned display after stable loss and return."""
 
-    def __init__(self, assigned=None):
+    def __init__(self, assigned=None, outputs=()):
         self.assigned = dict(assigned or {})
+        self.mode_args = {item["name"]:item.get("mode_args") for item in outputs}
+        self.no_mode_since = {}
         self.allow_fullscreen = True
         self.observations = {}
         self.previous = {}
@@ -899,10 +901,16 @@ class HdmiPictureRecovery:
         modes = current_hdmi_modes()
         if not self.assigned and len([n for n, present in links.items() if present]) == 1 and modes:
             for name, active in modes.items():
-                if active and links.get(name) is True:
+                if links.get(name) is True:
                     self.assigned = {name: DEBUG_PORT}
                     break
         for name, port in self.assigned.items():
+            if links.get(name) is True and modes is not None and name in modes and not modes[name]:
+                since = self.no_mode_since.setdefault(name, now)
+                if now - since >= 30:
+                    self.lost.add(name)
+            else:
+                self.no_mode_since.pop(name, None)
             if name not in links or modes is None:
                 self.observations.pop(name, None)
                 continue
@@ -924,13 +932,9 @@ class HdmiPictureRecovery:
             self.cooldown[name] = now + 60
             recovered = True
             if not modes[name]:
-                try:
-                    recovered = subprocess.run(
-                        ["wlr-randr", "--output", name, "--on", "--preferred"],
-                        capture_output=True, check=False, timeout=4,
-                    ).returncode == 0
-                except (OSError, subprocess.SubprocessError):
-                    recovered = False
+                command = ["wlr-randr", "--output", name, "--on"]
+                mode = self.mode_args.get(name)
+                recovered = bool(mode and apply_layout(command + mode)) or apply_layout(command + ["--preferred"])
             if recovered and port is not None and self.allow_fullscreen:
                 try:
                     ensure_fullscreen(port)
@@ -1355,7 +1359,7 @@ def supervise():
             assigned = {output["name"]: DEBUG_PORT + i for i, output in enumerate(outputs)} if dual else (
                 {selected: DEBUG_PORT} if selected else {}
             )
-            hdmi_recovery = HdmiPictureRecovery(assigned)
+            hdmi_recovery = HdmiPictureRecovery(assigned, outputs or ())
             while running and process.poll() is None:
                 hdmi_recovery.tick(time.monotonic())
                 raw_config = load_config()

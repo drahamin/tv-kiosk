@@ -203,6 +203,22 @@ send_action kiosk_home
 
 
 class PictureRecoveryTests(unittest.TestCase):
+    def test_stalled_connected_output_retries_only_while_missing_mode(self):
+        a="HDMI-A-1"
+        modes={a:None}
+        with tempfile.TemporaryDirectory() as d, patch.object(browser,"STATE_DIR",Path(d)), \
+             patch.object(browser,"hdmi_links",return_value={a:True}), \
+             patch.object(browser,"current_hdmi_modes",return_value=modes), \
+             patch.object(browser,"apply_layout",return_value=False) as apply:
+            feature=browser.HdmiPictureRecovery({a:9222},[{"name":a,"mode_args":["--mode","1920x1080"]}])
+            for now in range(0,100,5):
+                feature.tick(now)
+            self.assertEqual(apply.call_count,4)
+            self.assertEqual(apply.call_args_list[0].args[0][-2:],["--mode","1920x1080"])
+            modes[a]="1920x1080 @ 60 Hz"
+            feature.tick(160)
+            self.assertEqual(apply.call_count,4)
+
     def test_current_mode_is_never_replaced_by_preferred_only(self):
         output = "HDMI-A-1 display\n  3840x2160 px, 60.000000 Hz (preferred)\n  1920x1080 px, 59.940000 Hz (current)\nHDMI-A-2 display\n  1920x1080 px, 60.000000 Hz (preferred)\n"
         with patch.object(browser.subprocess, "run", return_value=Mock(stdout=output, returncode=0)):

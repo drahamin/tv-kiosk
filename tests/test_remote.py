@@ -8,6 +8,19 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class RemoteControlTests(unittest.TestCase):
+    def test_cec_watchdog_addresses(self):
+        functions=(ROOT/"scripts/rahamin-kiosk-remote").read_text().split('echo "Rahamin Kiosk Samsung remote listener starting"')[0]
+        output=subprocess.check_output(["sh","-c",functions+"""
+timeout() { printf 'Physical Address : %s\nLogical Address Mask : %s\n' "$addr" "$mask"; }
+addr=1.0.0.0
+for mask in 0x0000 0x8000 0x0010; do cec_health test; done
+addr=f.f.f.f
+cec_health test
+timeout() { return 1; }
+cec_health test
+"""],text=True)
+        self.assertEqual(output.splitlines(),["unregistered","unregistered","ready","offline","unknown"])
+
     def test_numeric_cec_aliases_and_reserved_tv_buttons(self):
         functions=(ROOT/"scripts/rahamin-kiosk-remote").read_text().split('echo "Rahamin Kiosk Samsung remote listener starting"')[0]
         result=subprocess.run(["sh","-c",functions+"""
