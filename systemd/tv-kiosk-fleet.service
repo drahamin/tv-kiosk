@@ -7,6 +7,7 @@ ConditionPathExists=/home/kiosk/.config/tv-kiosk/kiosk.json
 Type=oneshot
 User=kiosk
 EnvironmentFile=-/etc/tv-kiosk/fleet-runtime.env
+EnvironmentFile=-/etc/tv-kiosk/fleet-reporting.env
 ExecStart=/usr/bin/python3 /opt/tv-kiosk/scripts/fleet.py
 TimeoutStartSec=50
 NoNewPrivileges=yes

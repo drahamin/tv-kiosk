@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
 
 ROOT = Path("/opt/tv-kiosk")
@@ -24,6 +25,8 @@ STATE = Path.home() / ".config/tv-kiosk"
 MANAGER = "MCowBQYDK2VwAyEAUe34tLYggHi+VlHtAdEGHLkDSFMcgUM8dW/syOqKjAQ="
 LOCAL = "http://192.168.86.10:8117"
 EDGE = "http://127.0.0.1:18117"
+ACCESS_ID = os.environ.pop("KIOSK_FLEET_ACCESS_ID", "")
+ACCESS_SECRET = os.environ.pop("KIOSK_FLEET_ACCESS_SECRET", "")
 
 
 class Direct(HTTPRedirectHandler):
@@ -100,9 +103,31 @@ def apply(job):
     return f"Saved HDMI {port}: {site.title()} {zoom}%"
 
 
+def reporting_routes():
+    yield LOCAL
+    origin = os.environ.get("KIOSK_FLEET_ORIGIN", "").strip().rstrip("/")
+    if origin and ACCESS_ID and ACCESS_SECRET:
+        try:
+            parsed = urlsplit(origin)
+            port = parsed.port
+        except ValueError:
+            yield EDGE
+            return
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.path or parsed.query
+                or parsed.fragment or parsed.username is not None or port not in (None,443)
+                or not parsed.hostname.endswith(".rhmproxy.com")):
+            yield EDGE
+            return
+        yield origin
+    yield EDGE
+
+
 def exchange(url, info, key, folder):
     opener = build_opener(ProxyHandler({}), Direct())
-    with opener.open(url+"/public",timeout=4) as res:
+    headers = {}
+    if url.startswith("https://"):
+        headers = {"CF-Access-Client-Id":ACCESS_ID, "CF-Access-Client-Secret":ACCESS_SECRET}
+    with opener.open(Request(url+"/public",headers=headers),timeout=4) as res:
         if json.loads(res.read(512))["public"] != MANAGER:
             raise ValueError("Wrong manager")
     info.update(time=int(time.time()), nonce=secrets.token_hex(16), route="LAN" if url == LOCAL else "Cloudflare")
@@ -112,7 +137,7 @@ def exchange(url, info, key, folder):
     signature = cmd("openssl","pkeyutl","-sign","-inkey",key,"-rawin","-in",msg)
     body = dict(message=msg.read_text(),public=base64.b64encode(public).decode(),
                 signature=base64.b64encode(signature).decode())
-    request = Request(url+"/heartbeat",json.dumps(body).encode(),{"Content-Type":"application/json"})
+    request = Request(url+"/heartbeat",json.dumps(body).encode(),{**headers,"Content-Type":"application/json"})
     with opener.open(request,timeout=6) as res:
         reply = json.loads(res.read(4096))
     msg.write_text(reply["message"])
@@ -125,6 +150,16 @@ def exchange(url, info, key, folder):
         raise ValueError("Stale command")
     print("Kiosk",hashlib.sha256(public).hexdigest()[:12],"checked in via",info["route"])
     return response["job"]
+
+
+def check_in(info, key):
+    with tempfile.TemporaryDirectory() as folder:
+        for url in reporting_routes():
+            try:
+                return exchange(url,info,key,Path(folder))
+            except (OSError,ValueError,KeyError,TypeError,AttributeError,subprocess.SubprocessError):
+                continue
+    raise SystemExit("Manager unavailable; retrying on timer")
 
 
 def identity():
@@ -146,15 +181,7 @@ def main():
     key = identity()
     ack = STATE/"fleet-result.json"
     info = {**report(), **json.loads(read(ack,"{}"))}
-    with tempfile.TemporaryDirectory() as folder:
-        for url in (LOCAL,EDGE):
-            try:
-                job = exchange(url,info,key,Path(folder))
-                break
-            except (OSError,ValueError,KeyError,subprocess.SubprocessError):
-                continue
-        else:
-            raise SystemExit("Manager unavailable; retrying on timer")
+    job = check_in(info, key)
     if job and job != info.get("ack"):
         try:
             result = apply(job)
