@@ -1,4 +1,36 @@
-# Rahamin and Baiamonte TV Kiosk Images
+# Pi TV Kiosk · Miami Shores Residence
+
+## Provision a new display
+
+Use a newly built image, not a copy of a running kiosk. Set the Wi-Fi
+country and maintenance public key. Keep the main update channel and use
+the private fleet reporting profile for offsite installations. Do not
+put secrets in the repository. Each Pi generates its own reporting identity.
+
+1. Connect HDMI and power. Ethernet or a saved Wi-Fi profile skips setup.
+   To provision by phone only, omit all Wi-Fi passwords in the build settings.
+2. If neither connects, join the temporary Pi-TV network shown on the TV.
+   Use its displayed password, stay connected without internet, and open
+   http://10.42.0.1/ on the phone. Select a network or type the exact name,
+   select Hidden network if needed, and enter the WPA2 Personal password.
+   The hotspot stops during the attempt. Rejoin it if setup returns.
+3. Once the kiosk reaches Miami HA, return the phone to normal Wi-Fi or
+   cellular. Scan the registration QR, sign in to Miami Home Assistant as
+   an administrator, match the displayed device ID, name it and register.
+   If scanning fails, select the same ID in Pi TV Kiosk manually.
+4. Confirm the next check-in shows the expected build and each HDMI mode.
+   Miami and Mom installs use Miami on output 1 and Baiamonte on output 2
+   for dual-output boards. TV input numbers may differ. Set Samsung color
+   shortcuts in the admin; keep Anynet+ enabled on the TV.
+
+For offline updates download the signed ZIP in Miami HA Software management.
+In the local Pi admin choose Software management → Install a signed offline
+update. Do not unzip it. Check the installed build after the display restarts.
+
+## Legacy templates and image variants
+
+The original templates described below are retained for compatibility.
+The fresh installer overrides their rotation as described above.
 
 Rahamin Kiosk is a full-screen, remotely managed display for a 75-inch 16:9
 Samsung television. It can rotate up to five enabled web pages at a configurable

@@ -532,6 +532,20 @@ label{{font-size:12px;font-weight:850;color:#43545a;letter-spacing:.02em}}input,
 .page-row{{display:grid;grid-template-columns:auto .65fr 1.45fr auto;gap:12px;align-items:end;padding:15px 0;border-bottom:1px solid #dce5e2}}.page-row:last-child{{border-bottom:0}}.page-number{{align-self:center;width:35px;height:35px;border-radius:50%;display:grid;place-items:center;background:var(--navy);color:white;font-weight:900}}.page-tools{{display:flex;gap:7px;align-items:center;padding-bottom:1px}}.test-result{{font-size:12px;min-width:75px;color:var(--muted)}}
 .actions{{display:flex;gap:10px;align-items:center;justify-content:flex-end;margin-top:18px;flex-wrap:wrap}}button,.button{{border:0;border-radius:8px;background:var(--blue);color:white;padding:11px 16px;font-weight:850;cursor:pointer;text-decoration:none}}button.gold{{background:var(--gold);color:#1e180d}}button.secondary,.button.secondary{{background:#e3ece9;color:#24424a}}button.danger{{background:var(--danger)}}.note{{color:var(--muted);font-size:12px}}.flash{{padding:13px 16px;border-radius:9px;background:#dceee4;color:#23583d;margin:14px 0}}.flash.error{{background:#f4dedb;color:var(--danger)}}.check{{display:flex;align-items:center;gap:8px;white-space:nowrap}}.check input{{width:auto;margin:0}}.status-good{{color:var(--good)}}.status-bad{{color:var(--danger)}}footer{{color:#cbd9d7;text-align:center;font-size:12px;margin-top:27px}}
 @media(max-width:900px){{.stats{{grid-template-columns:repeat(2,1fr)}}.page-row{{grid-template-columns:auto 1fr}}.page-row label:nth-of-type(2),.page-tools{{grid-column:2}}}}@media(max-width:650px){{.grid,.stats{{grid-template-columns:1fr}}.top{{align-items:flex-start;gap:12px;flex-direction:column}}.actions{{flex-direction:column}}button,.button{{width:100%;text-align:center}}}}
+summary{{cursor:pointer;font-weight:700;padding:12px 0;min-height:46px}}
+#software details{{border-top:1px solid var(--line);margin-top:10px}}
+#software input{{margin-bottom:12px}}
+@media(max-width:650px){{
+.top{{padding:10px 14px 0;gap:2px}}.top nav{{display:flex;width:100%;justify-content:space-between}}.top a{{margin:0;padding:12px 0}}
+main{{margin:14px auto;padding:0 10px max(48px,env(safe-area-inset-bottom));overflow-wrap:anywhere}}
+.card-head,.body{{padding:14px}}.card,.hero{{margin:12px 0}}
+.stats{{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}}.stat{{padding:9px}}.stat small{{letter-spacing:.04em;font-size:12px}}
+.grid,.page-row{{grid-template-columns:minmax(0,1fr)}}.page-row label:nth-of-type(2),.page-tools{{grid-column:1}}
+.grid>*,.page-row>*,form,input,select{{min-width:0;max-width:100%}}.check{{white-space:normal;min-height:44px}}.check input{{flex-shrink:0}}
+input,select,button,.button{{font-size:16px;min-height:44px}}input[type=checkbox]{{min-height:0}}
+.actions,.page-tools{{align-items:stretch;flex-wrap:wrap}}.page-tools>*{{flex:1 1 38%}}
+.actions form{{width:100%}}.note,label{{font-size:14px}}#samsung{{scroll-margin-top:125px}}
+}}
 </style></head><body><header class="top"><div class="brand" style="display:flex;align-items:center;gap:10px"><img src="/pi-tv-kiosk.svg" width="46" height="46" alt=""><div><small>Miami Shores Residence</small><strong>Pi TV Kiosk</strong></div></div><nav><a href="/tv" target="_blank">Open display</a><a href="/admin/config.json">Backup</a><a href="/admin/logout">Sign out</a></nav></header>{content}</body></html>"""
 
 
@@ -555,21 +569,72 @@ def stat_card(label, value, key=""):
     return f'<div class="stat"{f" data-status=\"{key}\"" if key else ""}><small>{html.escape(label)}</small><b>{html.escape(str(value))}</b></div>'
 
 
-def software_panel(snapshot):
+COLORS = {"red":"kiosk_home","green":"status_menu","yellow":"status_pi","blue":"status_hdmi"}
+SHORTCUTS = {"kiosk_home":"Switch dashboard / Home", "status_menu":"Update & reboot menu",
+             "status_pi":"Pi information","status_hdmi":"HDMI diagnostics",
+             "toggle_panel":"Dashboard controls","close_panel":"Close controls",
+             "play_pause":"Play / pause","zoom_reset":"Reset browser zoom","disabled":"No action"}
+SPEEDS = {"250":"Fast","350":"Standard","600":"Slow"}
+
+
+def save_remote(form):
+    values = [form.get(key) for key in COLORS]
+    speed = form.get("speed")
+    enabled = form.get("enabled","off")
+    if form.get("restore") == "yes":
+        values, speed, enabled = list(COLORS.values()), "350", "on"
+    if speed not in SPEEDS or enabled not in ("on","off") or any(v not in SHORTCUTS for v in values):
+        raise ValueError("Choose a supported Samsung shortcut and repeat speed.")
+    atomic_text_write(STATE_DIR/"remote-controls"," ".join([enabled,speed,*values])+"\n")
+
+
+def remote_panel(session):
+    try:
+        enabled, speed, *values = (STATE_DIR/"remote-controls").read_text().split()
+        if len(values)!=4 or speed not in SPEEDS or any(v not in SHORTCUTS for v in values):
+            raise ValueError()
+    except (OSError,ValueError):
+        enabled,speed,values = "on","350",list(COLORS.values())
+    def choices(name, title, options, selected):
+        items = "".join(f'<option value="{key}"{" selected" if key==selected else ""}>{html.escape(label)}</option>'
+                        for key,label in options.items())
+        return f'<label>{title}<select name="{name}">{items}</select></label>'
+    controls = "".join(choices(key,key.title()+" button",SHORTCUTS,value) for key,value in zip(COLORS,values))
+    try:
+        last = (STATE_DIR/"remote-last.status").read_text().strip()[:100]
+    except OSError:
+        last = "No button reported yet"
+    return f'''<form method="post" action="/admin/remote" id="samsung">
+    <h3>Samsung remote · Anynet+ (HDMI-CEC)</h3>
+    <p>Last input: {html.escape(last)}</p>
+    <div class="grid"><label class="check"><input type="checkbox" name="enabled"{" checked" if enabled=="on" else ""}>Enable remote input</label>
+    {choices("speed","Button repeat speed",SPEEDS,speed)}{controls}</div>
+    <p>On a Samsung Smart Remote, press 123 / colors, then choose a color. Only keys forwarded by the TV work. Back closes controls.</p>
+    <div class="actions"><button class="secondary" name="restore" value="yes" type="submit">Restore defaults</button>
+    <button type="submit">Save remote settings</button></div></form>'''
+
+
+def software_panel(snapshot, session):
     info = software_snapshot(STATE_DIR)
     keys = (("OS","os"), ("Kernel","kernel"), ("Browser package","browser_version"),
             ("Browser","browser"), ("Admin","web"), ("Reporting timer","reporting"),
             ("Remote","remote"), ("Proxy","proxy"), ("Update timer","updater"),
             ("Last check result","update_state"), ("Last offered","offered"), ("Source","source"))
-    cards = stat_card("Installed",snapshot.get("commit","Unknown"))
+    cards = stat_card("Installed build",snapshot.get("commit","Unknown"),"commit")
+    cards += stat_card("Last offered",info.get("offered","—"))
+    cards += stat_card("Last check result",info["update_state"])
     cards += stat_card("Last check",time.strftime("%Y-%m-%d %H:%M UTC",time.gmtime(info["checked"])) if info.get("checked") else "—")
-    cards += "".join(stat_card(label,info.get(key,"—")) for label,key in keys)
+    services = "".join(stat_card(label,info.get(key,"—")) for label,key in keys if key not in ("offered","update_state"))
     history = "".join(f'<li><code>{item["version"]}</code> · {time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(item["at"]))}</li>'
                       for item in info["history"])
-    return f'''<section class="card"><details class="body"><summary><strong>Software &amp; install history</strong> · {html.escape(info["update_state"])}</summary>
-    <div class="stats">{cards}</div><h3>Recent installations · newest first</h3>
+    return f'''<section class="card" id="software"><div class="card-head"><h2>Software management</h2></div>
+    <div class="body"><div class="stats">{cards}</div>
+    <form class="actions" method="post" action="/admin/action">
+    <input type="hidden" name="csrf" value="{session['csrf']}"><input type="hidden" name="action" value="force-update">
+    <button class="gold" type="submit">Force update now</button></form>
+    <details><summary>Services &amp; install history</summary><div class="stats">{services}</div><h3>Recent installations · newest first</h3>
     <ol>{history or "<li>No local history recorded</li>"}</ol>
-    <h3>Offline update</h3><p>Download the signed ZIP from Miami Home Assistant. Choose it here without unzipping. Installing restarts the display.</p>
+    </details><details><summary>Install a signed offline update</summary><p>Download the signed ZIP from Miami Home Assistant. Choose it here without unzipping. Installing restarts the display.</p>
     <input type="file" id="package" accept=".zip" aria-label="Signed kiosk update">
     <button type="button" id="install-file">Verify &amp; install</button><p id="install-result" role="status"></p>
     <script>
@@ -584,7 +649,7 @@ def software_panel(snapshot):
       }}catch{{result.textContent="Refresh the admin page to check the installed version."}}
       finally{{this.disabled=false}}
     }};
-    </script></details></section>'''
+    </script></details></div></section>'''
 
 
 def admin_page(config, session, message="", error=False, snapshot=None):
@@ -620,7 +685,7 @@ def admin_page(config, session, message="", error=False, snapshot=None):
 <h3>Wi-Fi IPv4</h3><div class="grid"><label>Mode<select name="wifi_ipv4_mode"><option value="auto"{selected(net['wifi_ipv4_mode'],'auto')}>Automatic (DHCP)</option><option value="manual"{selected(net['wifi_ipv4_mode'],'manual')}>Static</option></select></label><label>Address / prefix<input name="wifi_ipv4_address" value="{html.escape(net['wifi_ipv4_address'], quote=True)}" placeholder="192.168.86.118/24"></label><label>Gateway<input name="wifi_ipv4_gateway" value="{html.escape(net['wifi_ipv4_gateway'], quote=True)}"></label><label>DNS servers<input name="wifi_ipv4_dns" value="{html.escape(net['wifi_ipv4_dns'], quote=True)}" placeholder="1.1.1.1, 8.8.8.8"></label></div>
 <h3>Wi-Fi IPv6</h3><div class="grid"><label>Mode<select name="wifi_ipv6_mode"><option value="auto"{selected(net['wifi_ipv6_mode'],'auto')}>Automatic</option><option value="manual"{selected(net['wifi_ipv6_mode'],'manual')}>Static</option><option value="disabled"{selected(net['wifi_ipv6_mode'],'disabled')}>Disabled</option></select></label><label>Address / prefix<input name="wifi_ipv6_address" value="{html.escape(net['wifi_ipv6_address'], quote=True)}"></label><label>Gateway<input name="wifi_ipv6_gateway" value="{html.escape(net['wifi_ipv6_gateway'], quote=True)}"></label><label>DNS servers<input name="wifi_ipv6_dns" value="{html.escape(net['wifi_ipv6_dns'], quote=True)}"></label></div>
 <h3>Ethernet</h3><div class="grid"><label class="check"><input type="checkbox" name="ethernet_enabled"{checked(net['ethernet_enabled'])}>Ethernet connection enabled</label><label>IPv4 mode<select name="ethernet_ipv4_mode"><option value="auto"{selected(net['ethernet_ipv4_mode'],'auto')}>Automatic (DHCP)</option><option value="manual"{selected(net['ethernet_ipv4_mode'],'manual')}>Static</option></select></label><label>IPv4 address / prefix<input name="ethernet_ipv4_address" value="{html.escape(net['ethernet_ipv4_address'], quote=True)}"></label><label>IPv4 gateway<input name="ethernet_ipv4_gateway" value="{html.escape(net['ethernet_ipv4_gateway'], quote=True)}"></label><label>IPv4 DNS<input name="ethernet_ipv4_dns" value="{html.escape(net['ethernet_ipv4_dns'], quote=True)}"></label><label>IPv6 mode<select name="ethernet_ipv6_mode"><option value="auto"{selected(net['ethernet_ipv6_mode'],'auto')}>Automatic</option><option value="manual"{selected(net['ethernet_ipv6_mode'],'manual')}>Static</option><option value="disabled"{selected(net['ethernet_ipv6_mode'],'disabled')}>Disabled</option></select></label><label>IPv6 address / prefix<input name="ethernet_ipv6_address" value="{html.escape(net['ethernet_ipv6_address'], quote=True)}"></label><label>IPv6 gateway<input name="ethernet_ipv6_gateway" value="{html.escape(net['ethernet_ipv6_gateway'], quote=True)}"></label><label>IPv6 DNS<input name="ethernet_ipv6_dns" value="{html.escape(net['ethernet_ipv6_dns'], quote=True)}"></label></div><p class="flash error"><strong>Network changes can disconnect this browser.</strong> Verify the SSID, password, static address, gateway, and DNS before applying. The saved Wi-Fi password is never displayed.</p><div class="actions"><button class="danger" type="submit">Apply network configuration</button></div></form>'''
-    operations = "".join((stat_card("Display profile", snapshot["profile"], "profile"), stat_card("HDMI outputs", snapshot["hdmi_outputs"], "hdmi_outputs"), stat_card("Current page", snapshot["current_page"], "current_page"), stat_card("HDMI audio", snapshot["audio"], "audio"), stat_card("Samsung remote", snapshot["remote"], "remote"), stat_card("CloudConnexa", snapshot["cloudconnexa"], "cloudconnexa"), stat_card("Web service", snapshot["web_service"], "web_service"), stat_card("Auto-updater", snapshot["updater"], "updater"), stat_card("Installed version", snapshot["commit"], "commit")))
+    operations = "".join((stat_card("Display profile", snapshot["profile"], "profile"), stat_card("HDMI outputs", snapshot["hdmi_outputs"], "hdmi_outputs"), stat_card("Current page", snapshot["current_page"], "current_page"), stat_card("HDMI audio", snapshot["audio"], "audio"), stat_card("Samsung remote", snapshot["remote"], "remote"), stat_card("CloudConnexa", snapshot["cloudconnexa"], "cloudconnexa"), stat_card("Web service", snapshot["web_service"], "web_service"), stat_card("Auto-updater", snapshot["updater"], "updater")))
     hdmi_status = "".join(stat_card(title, snapshot.get(key, "Unavailable"), key) for title, key in (
         ("Ports and current modes", "picture_ports"), ("Remote adapter", "remote_adapter"),
         ("Last mapped remote button (UTC)", "remote_last_button"), ("Last picture recovery", "picture_recovery"),
@@ -650,10 +715,11 @@ def admin_page(config, session, message="", error=False, snapshot=None):
                                '<p class="note wide">Unsupported modes fall back to Auto. HDMI 2 requires a second output.</p></div></section>')
     kiosk_name = "Miami Shores Residence" if config["title"] == "Rahamin Kiosk" else config["title"]
     hostname = snapshot["hostname"]
-    content = f"""<main><section class="hero"><span class="eyebrow">PI TV KIOSK CONTROL CENTER</span><h1>{html.escape(kiosk_name)}</h1><p><strong>Hostname:</strong> {html.escape(hostname)}</p><p>Manage the playlist, test every source, review the Pi and network, and keep the display healthy.</p></section>{notice}
-<section class="card"><div class="card-head"><span class="eyebrow">LIVE OPERATIONS</span><h2>Kiosk status</h2></div><div class="body"><div class="stats" id="operations-stats">{operations}</div><div class="actions"><span class="note" id="status-time">Updated {html.escape(snapshot['timestamp'])}</span><button class="secondary" type="button" id="refresh-status">Refresh status</button><form method="post" action="/admin/action"><input type="hidden" name="csrf" value="{session['csrf']}"><input type="hidden" name="action" value="start-display"><button type="submit">Start display</button></form><form method="post" action="/admin/action"><input type="hidden" name="csrf" value="{session['csrf']}"><input type="hidden" name="action" value="stop-display"><button class="secondary" type="submit">Stop display</button></form><form method="post" action="/admin/restart-display"><input type="hidden" name="csrf" value="{session['csrf']}"><button type="submit">Restart display</button></form><form method="post" action="/admin/action"><input type="hidden" name="csrf" value="{session['csrf']}"><input type="hidden" name="action" value="force-update"><button class="gold" type="submit">Force update now</button></form><form method="post" action="/admin/action" onsubmit="return confirm('Reboot Pi TV Kiosk now?')"><input type="hidden" name="csrf" value="{session['csrf']}"><input type="hidden" name="action" value="reboot"><button class="danger" type="submit">Reboot Pi</button></form></div></div></section>
-<section class="card"><div class="card-head"><span class="eyebrow">DISPLAY DIAGNOSTICS</span><h2>HDMI &amp; Remote</h2></div><div class="body"><div class="stats">{hdmi_status}</div><p class="note">On compatible Samsung remotes: Red opens kiosk Home, Green opens Update &amp; Reboot, Yellow opens Local Pi, and Blue opens HDMI &amp; Remote. Back closes any status card.</p></div></section>
-{software_panel(snapshot)}
+    content = f"""<main><section class="hero"><span class="eyebrow">PI TV KIOSK CONTROL CENTER</span><h1>{html.escape(kiosk_name)}</h1><p><strong>Hostname:</strong> {html.escape(hostname)}</p><p><a style="color:inherit" href="#samsung">Samsung remote settings</a></p></section>{notice}
+{software_panel(snapshot,session)}
+<section class="card"><div class="card-head"><span class="eyebrow">LIVE OPERATIONS</span><h2>Kiosk status</h2></div><div class="body"><div class="stats" id="operations-stats">{operations}</div><div class="actions"><span class="note" id="status-time">Updated {html.escape(snapshot['timestamp'])}</span><button class="secondary" type="button" id="refresh-status">Refresh status</button><form method="post" action="/admin/action"><input type="hidden" name="csrf" value="{session['csrf']}"><input type="hidden" name="action" value="start-display"><button type="submit">Start display</button></form><form method="post" action="/admin/action"><input type="hidden" name="csrf" value="{session['csrf']}"><input type="hidden" name="action" value="stop-display"><button class="secondary" type="submit">Stop display</button></form><form method="post" action="/admin/restart-display"><input type="hidden" name="csrf" value="{session['csrf']}"><button type="submit">Restart display</button></form><form method="post" action="/admin/action" onsubmit="return confirm('Reboot Pi TV Kiosk now?')"><input type="hidden" name="csrf" value="{session['csrf']}"><input type="hidden" name="action" value="reboot"><button class="danger" type="submit">Reboot Pi</button></form></div></div></section>
+<section class="card"><div class="card-head"><span class="eyebrow">DISPLAY DIAGNOSTICS</span><h2>HDMI &amp; Remote</h2></div><div class="body"><div class="stats">{hdmi_status}</div>{remote_panel(session)}</div></section>
+
 {tv_keyboard}
 <section class="card"><div class="card-head"><span class="eyebrow">HARDWARE</span><h2>Raspberry Pi health</h2></div><div class="body"><div class="stats" id="hardware-stats">{hardware}</div></div></section>
 <section class="card"><div class="card-head"><span class="eyebrow">PI TV KIOSK · MIAMI SHORES RESIDENCE</span><h2>{checkin}</h2></div><div class="body"><details><summary>How to reconnect from your phone</summary><p>When Ethernet and saved Wi-Fi are unavailable, join the Pi-TV network shown on the TV. Use the password on screen and open <strong>http://10.42.0.1</strong>. Choose a network or type a hidden name. Saved networks remain available.</p></details></div></section>
@@ -844,7 +910,10 @@ class Handler(BaseHTTPRequestHandler):
             if not hmac.compare_digest(form.get("csrf", ""), session["csrf"]):
                 self.reply(403, "text/plain; charset=utf-8", "Invalid security token\n")
                 return
-            if path == "/admin/settings":
+            if path == "/admin/remote":
+                save_remote(form)
+                self.reply(200, "text/html; charset=utf-8", admin_page(load_config(), session, "Samsung remote settings saved. Changes apply on the next press."))
+            elif path == "/admin/settings":
                 previous = load_config()
                 display_fields = {k:previous[k] for k in ("outputs","mom_single_sites") if k in previous}
                 for key in ("resolution1","resolution2"):

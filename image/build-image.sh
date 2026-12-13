@@ -23,15 +23,15 @@ fi
 : "${WIFI_PSK:=}"
 : "${WIFI_PRIMARY_PSK:=${WIFI_PSK:-}}"
 : "${WIFI_SECONDARY_PSK:=${WIFI_PSK:-}}"
-: "${WIFI_PRIMARY_PSK:?Set WIFI_PRIMARY_PSK (or WIFI_PSK) in image/config.local.env}"
-: "${WIFI_SECONDARY_PSK:?Set WIFI_SECONDARY_PSK (or WIFI_PSK) in image/config.local.env}"
+[[ -n "$WIFI_PRIMARY_PSK" ]] || WIFI_PRIMARY_SSID=
+[[ -n "$WIFI_SECONDARY_PSK" ]] || WIFI_SECONDARY_SSID=
 : "${WIFI_COUNTRY:=US}"
 : "${KIOSK_PORT:=8999}"
 : "${KIOSK_UPDATE_BRANCH:=main}"
 : "${KIOSK_PROFILE:=auto}"
 : "${KIOSK_VARIANT:=auto}"
 : "${BAIAMONTE_TV_URL:=http://192.168.0.10:8123}"
-: "${KIOSK_REPO_URL:=}"
+: "${KIOSK_REPO_URL=https://github.com/drahamin/tv-kiosk.git}"
 : "${RPI_OS_IMAGE_URL:=}"
 : "${SSH_PUBLIC_KEY_FILE:=$ROOT_DIR/image/kiosk_admin_ed25519.pub}"
 : "${CLOUDCONNEXA_PROFILE_FILE:=}"
@@ -198,8 +198,10 @@ EOF
   chmod 600 "$WORK_DIR/root/etc/NetworkManager/system-connections/$filename.nmconnection"
 }
 
-write_wifi_profile "$WIFI_PRIMARY_SSID" "$WIFI_PRIMARY_PSK" Rahamin-Home 20
-if [[ "$WIFI_SECONDARY_SSID" != "$WIFI_PRIMARY_SSID" ]]; then
+if [[ -n "$WIFI_PRIMARY_SSID" ]]; then
+  write_wifi_profile "$WIFI_PRIMARY_SSID" "$WIFI_PRIMARY_PSK" Rahamin-Home 20
+fi
+if [[ -n "$WIFI_SECONDARY_SSID" && "$WIFI_SECONDARY_SSID" != "$WIFI_PRIMARY_SSID" ]]; then
   write_wifi_profile "$WIFI_SECONDARY_SSID" "$WIFI_SECONDARY_PSK" Rahamin-Baiamonte 10
 fi
 

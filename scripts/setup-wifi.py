@@ -35,7 +35,8 @@ def online():
 
 
 def validate(fields):
-    ssid, password = fields.get("ssid", ""), fields.get("password", "")
+    ssid = fields.get("ssid") or fields.get("nearby","")
+    password = fields.get("password", "")
     if not 1 <= len(ssid.encode()) <= 32 or not ssid.strip() or not ssid.isprintable():
         raise ValueError()
     if not 8 <= len(password) <= 63 or not password.isascii() or not password.isprintable():
@@ -129,7 +130,7 @@ class Setup(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length","0"))
             if not 0 < length <= 1024:
                 raise ValueError()
-            fields = parse_qs(self.rfile.read(length).decode(), max_num_fields=4,
+            fields = parse_qs(self.rfile.read(length).decode(), max_num_fields=5,
                               errors="strict", strict_parsing=True)
             fields = {k:v[0] for k,v in fields.items()}
             if not secrets.compare_digest(fields.get("token","").encode(), self.server.token.encode()):
@@ -142,7 +143,7 @@ class Setup(BaseHTTPRequestHandler):
 
 def portal(network, password, nearby, message):
     model = Path("/proc/device-tree/model").read_bytes().strip(b"\0").decode(errors="replace")
-    options = "".join('<option value="'+html.escape(s)+'"></option>' for s in sorted(set(nearby)) if s)
+    options = "".join('<option>'+html.escape(s)+'</option>' for s in sorted(set(nearby)) if s.strip() and s.isprintable())
     with HTTPServer((IP,80),Setup) as server:
         server.socket.setsockopt(socket.SOL_SOCKET,socket.SO_BINDTODEVICE,b"wlan0\0")
         server.timeout = 2
@@ -178,7 +179,10 @@ def main():
     password = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(14))
     message = "No saved network connected."
     while not online():
-        nearby = nm("-t","--escape","no","-f","SSID","device","wifi","list","ifname","wlan0")
+        try:
+            nearby = nm("-t","--escape","no","-f","SSID","device","wifi","list","ifname","wlan0","--rescan","yes")
+        except subprocess.TimeoutExpired:
+            nearby = ""
         if online():
             return
         active = activate(network,password,ap=True)

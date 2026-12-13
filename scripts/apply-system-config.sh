@@ -201,6 +201,12 @@ fi
 
 BROWSER_PACKAGE=
 MOM_PACKAGE=
+# New installations include qrencode. Only repair an older installation
+# when HA confirms it actually needs enrollment. Never block updates on it.
+if [ -f /run/tv-kiosk-reporting/pair.html ] && ! command -v qrencode >/dev/null; then
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qrencode ||
+    echo "QR tool unavailable; use the displayed device ID"
+fi
 if [ "$KIOSK_HARDWARE_PROFILE" = zero ] && ! command -v cog >/dev/null 2>&1; then
   BROWSER_PACKAGE=cog
 elif [ "$KIOSK_HARDWARE_PROFILE" != zero ] && ! command -v chromium >/dev/null 2>&1; then

@@ -13,8 +13,8 @@ fi
 : "${KIOSK_UPDATE_BRANCH:=main}"
 : "${KIOSK_REPO_URL:=}"
 : "${WIFI_COUNTRY:=US}"
-: "${WIFI_PRIMARY_SSID:=Home}"
-: "${WIFI_SECONDARY_SSID:=Baiamonte}"
+: "${WIFI_PRIMARY_SSID=Home}"
+: "${WIFI_SECONDARY_SSID=Baiamonte}"
 : "${KIOSK_PROFILE:=auto}"
 : "${KIOSK_VARIANT:=auto}"
 : "${BAIAMONTE_TV_URL:=http://192.168.0.10:8123}"
@@ -102,6 +102,7 @@ nmcli device wifi rescan ifname wlan0 >> "$LOG_FILE" 2>&1 || true
 # Pi Zero Wi-Fi is 2.4 GHz only. Try both preloaded roaming profiles explicitly
 # instead of relying on NetworkManager's background autoconnect timing.
 for wifi_ssid in "$WIFI_PRIMARY_SSID" "$WIFI_SECONDARY_SSID"; do
+  [ -n "$wifi_ssid" ] || continue
   if nmcli --wait 25 connection up "Rahamin WiFi $wifi_ssid" ifname wlan0 >> "$LOG_FILE" 2>&1; then
     break
   fi

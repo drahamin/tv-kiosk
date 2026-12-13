@@ -85,6 +85,28 @@ cec_action() {
   esac
 }
 
+remote_settings() {
+  remote_enabled=on
+  repeat_ms=350
+  [ -f "$STATE_DIR/remote-controls" ] || return 0
+  # Never source configuration as shell code. Only known shortcuts can run.
+  read -r enabled delay red green yellow blue extra < "$STATE_DIR/remote-controls" || return 0
+  [ -z "$extra" ] || return 0
+  case "$delay" in 250|350|600) repeat_ms=$delay ;; esac
+  if [ "$enabled" = off ]; then remote_enabled=off; return 0; fi
+  case "$action" in
+    kiosk_home) mapped=$red ;;
+    status_menu) mapped=$green ;;
+    status_pi) mapped=$yellow ;;
+    status_hdmi) mapped=$blue ;;
+    *) return 0 ;;
+  esac
+  case "$mapped" in
+    kiosk_home|status_menu|status_pi|status_hdmi|toggle_panel|play_pause|zoom_reset|close_panel|disabled)
+      action=$mapped ;;
+  esac
+}
+
 panel_action() {
   case "$KIOSK_VARIANT" in
     mom|baiamonte) ;;
@@ -235,28 +257,42 @@ while :; do
       *"key pressed:"*)
         action=$(cec_action "$line")
         [ -n "$action" ] || continue
+        physical=$action
+        remote_settings
+        [ "$remote_enabled" = on ] || continue
+        case "$physical" in
+          kiosk_home|status_menu|status_pi|status_hdmi)
+            case "$physical" in
+              kiosk_home) color=Red ;; status_menu) color=Green ;;
+              status_pi) color=Yellow ;; status_hdmi) color=Blue ;;
+            esac
+            physical=$color ;;
+        esac
         now_ms=$(date +%s%3N)
-        case "$action" in
-          select|toggle_panel|status_hdmi|status_pi|status_menu|kiosk_home)
+        case "$physical" in
+          select|toggle_panel|Red|Green|Yellow|Blue)
             # Suppress a held center/Info key even if libCEC repeats it more
             # slowly than the standard duplicate-event window. Some TVs omit
             # release lines, so a quiet interval also resets the hold.
-            if [ "${held_action:-}" = "$action" ] && [ $((now_ms - ${held_action_ms:-0})) -lt 1600 ]; then
+            if [ "${held_action:-}" = "$physical" ] && [ $((now_ms - ${held_action_ms:-0})) -lt 1600 ]; then
               held_action_ms=$now_ms
               continue
             fi
-            held_action=$action
+            held_action=$physical
             held_action_ms=$now_ms
             ;;
         esac
-        if [ "${last_action:-}" = "$action" ] && [ $((now_ms - ${last_action_ms:-0})) -lt 350 ]; then
+        if [ "${last_action:-}" = "$physical" ] && [ $((now_ms - ${last_action_ms:-0})) -lt "$repeat_ms" ]; then
           continue
         fi
-        last_action=$action
+        last_action=$physical
         last_action_ms=$now_ms
+        stamp=$(date -u '+%Y-%m-%d %H:%M:%SZ')
+        write_status remote-last.status "$physical → $action | $stamp"
+        [ "$action" != disabled ] || continue
         case "$action" in
           status_hdmi|status_pi|status_menu|kiosk_home) ;; # Opening a card should not erase the previous useful key.
-          *) write_status cec-button.status "$action|$(date -u '+%Y-%m-%d %H:%M:%SZ')" ;;
+          *) write_status cec-button.status "$action|$stamp" ;;
         esac
         echo "$line"
         send_action "$action"

@@ -123,6 +123,11 @@ def state_object(name):
         return {}
 
 
+REMOTE_DEFAULT = "on 350 kiosk_home status_menu status_pi status_hdmi"
+REMOTE_CHOICE = r"(?:kiosk_home|status_menu|status_pi|status_hdmi|toggle_panel|close_panel|play_pause|zoom_reset|disabled)"
+REMOTE_PATTERN = re.compile(r"(?:on|off) (?:250|350|600)" + (r" " + REMOTE_CHOICE)*4)
+
+
 def report():
     raw = state_object("kiosk.json")
     try:
@@ -141,7 +146,11 @@ def report():
     modes = {} if os.getenv("KIOSK_HARDWARE_PROFILE") == "zero" else {
         key:raw.get(key,"auto") for key in ("resolution1","resolution2")}
     sw = software.snapshot(STATE)
+    samsung = read(STATE/"remote-controls")
+    if not REMOTE_PATTERN.fullmatch(samsung):
+        samsung = REMOTE_DEFAULT
     return dict(**modes, software=sw, extra_sites="v1", name=socket.gethostname(), version=version, checked=sw.get("checked",0), updated=installed,
+        samsung=samsung,samsung_last=read(STATE/"remote-last.status","")[:100],
         model=read("/proc/device-tree/model"), disk=f"{shutil.disk_usage('/').free//1048576} MB free",
         ram=f"{int(mem[1])//1024} MB available" if mem else "", uptime=read("/proc/uptime").split(".")[0]+" s",
         temp=f"{int(temp)/1000:.1f} °C" if temp.isdigit() else "",
@@ -194,6 +203,17 @@ def preview(port):
 
 
 def apply(job, attachments=None):
+    if job.startswith("samsung:"):
+        parts = job.split(":")
+        settings = " ".join(parts[1:-1])
+        if len(parts)!=8 or not re.fullmatch("[a-f0-9]{32}",parts[-1]) or not REMOTE_PATTERN.fullmatch(settings):
+            raise ValueError("Invalid Samsung settings")
+        with tempfile.NamedTemporaryFile(dir=STATE,mode="w",delete=False) as f:
+            f.write(settings+"\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(f.name,STATE/"remote-controls")
+        return "Samsung remote settings saved"
     resolution = re.fullmatch(r"resolution:(auto|720p|1080p|1440p|2160p):(auto|720p|1080p|1440p|2160p):[0-9a-f]{32}", job)
     if resolution:
         path = STATE/"kiosk.json"
@@ -292,6 +312,38 @@ def reporting_routes():
     yield EDGE
 
 
+def registration_screen(response, device, directory):
+    """Only called after verifying HA's signature and matching the request nonce."""
+    path = directory/"pair.html"
+    if response.get("registered") is True:
+        path.unlink(missing_ok=True)
+        return
+    if response.get("registered") is not False or not re.fullmatch("[0-9a-f]{12}",device):
+        return
+    url = response.get("registration_url","")
+    qr = ""
+    if (isinstance(url,str) and len(url)<=512 and re.fullmatch(r"https://[a-z0-9.-]+/[^\s]+",url)
+            and device in url):
+        try:
+            png = cmd("qrencode","-t","PNG","-s","12","-m","4","-o","-",url)
+            if png.startswith(b"\x89PNG\r\n\x1a\n"):
+                qr = '<img alt="Scan to register" src="data:image/png;base64,'+base64.b64encode(png).decode()+'">'
+        except (OSError,subprocess.SubprocessError):
+            pass
+    title = "Scan to register this kiosk" if qr else "Register this kiosk in Miami Home Assistant"
+    body = f"""<!doctype html><meta charset="utf-8"><title>Pi TV Kiosk</title>
+    <style>body{{margin:0;display:grid;place-items:center;height:100vh;background:#101c24;color:white;
+    font:3vh system-ui;text-align:center}}h1{{font:700 5vh Georgia;margin:2vh}}img{{height:46vh}}
+    strong{{color:#d3a94f}}p{{margin:2vh}}code{{font-size:4vh;color:#85e1d6}}</style>
+    <main><strong>MIAMI SHORES RESIDENCE · PI TV KIOSK</strong><h1>{title}</h1>{qr}
+    <p>Device ID &nbsp;<code>{device}</code></p>
+    <p>In Pi TV Kiosk, match this ID, name the display and confirm registration.</p></main>"""
+    if read(path) != body:
+        with tempfile.NamedTemporaryFile(mode="w",dir=directory,delete=False) as f:
+            f.write(body)
+        os.replace(f.name,path)
+
+
 def exchange(url, info, key, folder):
     opener = build_opener(ProxyHandler({}), Direct())
     headers = {"User-Agent":"Pi-TV-Kiosk/1.0"}
@@ -318,7 +370,13 @@ def exchange(url, info, key, folder):
     response = json.loads(msg.read_text())
     if response["nonce"] != info["nonce"]:
         raise ValueError("Stale command")
-    print("Kiosk",hashlib.sha256(public).hexdigest()[:12],"checked in via",info["route"])
+    device = hashlib.sha256(public).hexdigest()[:12]
+    if os.environ.get("RUNTIME_DIRECTORY")=="/run/tv-kiosk-reporting":
+        try:
+            registration_screen(response,device,Path("/run/tv-kiosk-reporting"))
+        except OSError:
+            print("Unable to refresh registration screen")
+    print("Kiosk",device,"checked in via",info["route"])
     return response["job"]
 
 

@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT / "app"))
 import sites
 STATE_DIR = Path(os.environ.get("KIOSK_STATE_DIR", Path.home() / ".config" / "tv-kiosk"))
 CONFIG_PATH = Path(os.environ.get("KIOSK_CONFIG", STATE_DIR / "kiosk.json"))
+PAIRING = Path("/run/tv-kiosk-reporting/pair.html")
 DEFAULT_CONFIG = ROOT / "config" / "kiosk.json"
 DEBUG_PORT = int(os.environ.get("KIOSK_DEBUG_PORT", "9222"))
 CHROMIUM = os.environ.get("KIOSK_CHROMIUM", "chromium")
@@ -73,6 +74,10 @@ def load_config():
         port = int(config.get("listen_port", 8999))
         return {"rotation_seconds": 3600, "zoom_percent": int(config.get("zoom_percent", 100)), "audio_enabled": bool(config.get("audio_enabled", True)), "audio_volume": int(config.get("audio_volume", 60)), "pages": [{"name": "Configure Pi TV Kiosk", "url": f"http://127.0.0.1:{port}/setup"}]}
     pages = [page for page in config.get("pages", []) if page.get("enabled", True) and page.get("url")]
+    if PAIRING.is_file():
+        # Temporary display override, never write QR content into kiosk.json.
+        pages = [dict(name="Register Pi TV Kiosk",url=PAIRING.as_uri())]
+        config.update(secondary_display_url=PAIRING.as_uri(), zoom_percent=100, secondary_zoom_percent=100)
     if HARDWARE_PROFILE == "zero":
         pages = pages[:1]
     if not 1 <= len(pages) <= 5:
@@ -1070,6 +1075,8 @@ def mom_display_plan(config, *, allow_dual=True):
 
 def mom_secondary_reachable(url):
     """Require a successful browser-like request; Access 403 is not healthy."""
+    if url == PAIRING.as_uri():
+        return PAIRING.is_file()
     try:
         origin = urlparse(url)
         request = Request(url, headers={

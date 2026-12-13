@@ -64,7 +64,7 @@ if [ "${KIOSK_APT_UPDATED:-0}" != 1 ]; then
   apt-get update
 fi
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-  avahi-daemon cec-utils git labwc lightdm network-manager network-manager-openvpn openvpn openssh-server pipewire pipewire-pulse python3 wireplumber wtype
+  avahi-daemon cec-utils git labwc lightdm network-manager network-manager-openvpn openvpn openssh-server pipewire pipewire-pulse python3 qrencode wireplumber wtype
 if [ "$HARDWARE_PROFILE" = zero ]; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cog zram-tools
 else
@@ -164,6 +164,20 @@ PY
     cp "$APP_DIR/config/kiosk-mom.json" "/home/$KIOSK_USER/.config/tv-kiosk/kiosk.json"
   else
     cp "$APP_DIR/config/kiosk.json" "/home/$KIOSK_USER/.config/tv-kiosk/kiosk.json"
+  fi
+  if [ "$INSTALL_VARIANT" = mom ] || [ "$INSTALL_VARIANT" = rahamin ]; then
+    python3 - "$APP_DIR/app" "/home/$KIOSK_USER/.config/tv-kiosk/kiosk.json" "$HARDWARE_MODEL" <<'PY'
+import json, sys
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+import sites
+path = Path(sys.argv[2])
+cfg = json.loads(path.read_text())
+cfg.update(title="Pi TV Kiosk", pages=[dict(name="Miami",url=sites.LOCAL["miami"],enabled=True)],
+           secondary_display_url=sites.LOCAL["baiamonte"],
+           secondary_display_enabled=any(model in sys.argv[3] for model in ("Raspberry Pi 4","Raspberry Pi 5")))
+sites.store(path,sites.normalize(cfg))
+PY
   fi
 fi
 if [ "$INSTALL_VARIANT" = mom ]; then

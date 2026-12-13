@@ -10,6 +10,34 @@ spec.loader.exec_module(wifi)
 
 
 class Recovery(unittest.TestCase):
+    def test_first_boot_with_no_network_retries_and_accepts_manual_entry(self):
+        attempts = []
+        def activate(*args, **kwargs):
+            if kwargs.get("ap"):
+                return "setup"
+            attempts.append(args)
+            return "saved" if len(attempts)==2 else None
+        def nm(*args):
+            if "list" in args:
+                raise wifi.subprocess.TimeoutExpired("nmcli",32)
+            return ""
+        with patch.object(wifi,"FIRST",True), patch.object(wifi,"activate",side_effect=activate), \
+             patch.object(wifi,"nm",side_effect=nm), patch.object(wifi.os,"umask"), \
+             patch.object(wifi.Path,"exists",return_value=True),patch.object(wifi.Path,"read_text",return_value="abcdef"), \
+             patch("builtins.open",unittest.mock.mock_open()),patch.dict(wifi.os.environ), \
+             patch.object(wifi,"portal",side_effect=[("Test","bad-pass",False),("Hidden","test-pass",True)]) as portal:
+            wifi.main()
+            self.assertEqual(portal.call_count,2)
+            self.assertEqual(portal.call_args.args[2],[])
+            self.assertIn("Could not join",portal.call_args.args[3])
+            self.assertEqual(attempts[-1],("Hidden","test-pass",True))
+
+    def test_selected_or_hidden_network(self):
+        fields = dict(nearby="Test",password="12345678")
+        self.assertEqual(wifi.validate(fields)[0],"Test")
+        fields.update(ssid="Hidden",hidden="yes")
+        self.assertEqual(wifi.validate(fields),("Hidden","12345678",True))
+
     def test_working_connections_are_left_alone(self):
         for row in ("wifi:connected:Home","ethernet:connected:Ethernet"):
             with patch.object(wifi,"nm",return_value=row),patch.object(wifi,"activate") as activate:
