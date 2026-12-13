@@ -190,9 +190,9 @@ def reporting_routes():
 
 def exchange(url, info, key, folder):
     opener = build_opener(ProxyHandler({}), Direct())
-    headers = {}
+    headers = {"User-Agent":"Pi-TV-Kiosk/1.0"}
     if url.startswith("https://"):
-        headers = {"CF-Access-Client-Id":ACCESS_ID, "CF-Access-Client-Secret":ACCESS_SECRET}
+        headers.update({"CF-Access-Client-Id":ACCESS_ID, "CF-Access-Client-Secret":ACCESS_SECRET})
     with opener.open(Request(url+"/public",headers=headers),timeout=4) as res:
         if json.loads(res.read(512))["public"] != MANAGER:
             raise ValueError("Wrong manager")
