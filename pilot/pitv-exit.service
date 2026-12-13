@@ -1,0 +1,18 @@
+[Unit]
+Description=Pi TV Kiosk · miami-exit
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/usr/local/lib/pi-tv-port/tailscaled
+
+[Service]
+RuntimeDirectory=pitv-exit
+RuntimeDirectoryMode=0700
+StateDirectory=pitv-exit
+StateDirectoryMode=0700
+UMask=0077
+KillMode=mixed
+ExecStart=/usr/bin/python3 -I /usr/local/lib/pi-tv-port/miami-exit.py
+TimeoutStopSec=45
+
+[Install]
+WantedBy=multi-user.target

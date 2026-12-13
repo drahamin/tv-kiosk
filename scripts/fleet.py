@@ -22,6 +22,8 @@ if not (ROOT / ".git").exists():
 sys.path.append(str(ROOT / "app"))
 import sites
 import software
+import ethernet_vpn
+import tail_admin
 sys.path.insert(0,str(ROOT/"scripts"))
 import kiosk_envelope as envelope
 
@@ -149,7 +151,7 @@ def report():
     samsung = read(STATE/"remote-controls")
     if not REMOTE_PATTERN.fullmatch(samsung):
         samsung = REMOTE_DEFAULT
-    return dict(**modes, software=sw, extra_sites="v1", name=socket.gethostname(), version=version, checked=sw.get("checked",0), updated=installed,
+    return dict(**modes, **ethernet_vpn.status(), **tail_admin.status(), tailscale_enroll="v1", software=sw, extra_sites="v1", name=socket.gethostname(), version=version, checked=sw.get("checked",0), updated=installed,
         samsung=samsung,samsung_last=read(STATE/"remote-last.status","")[:100],
         model=read("/proc/device-tree/model"), disk=f"{shutil.disk_usage('/').free//1048576} MB free",
         ram=f"{int(mem[1])//1024} MB available" if mem else "", uptime=read("/proc/uptime").split(".")[0]+" s",
@@ -203,6 +205,31 @@ def preview(port):
 
 
 def apply(job, attachments=None):
+    enrollment = re.fullmatch(r"tsenroll:([A-Za-z0-9+/=]{20,1600}):[a-f0-9]{32}",job)
+    if enrollment:
+        if tail_admin.status()["tailscale_ip"]:
+            return "Already connected · sign out first"
+        key = envelope.unseal(STATE,enrollment[1])
+        if not re.fullmatch(rb"tskey-auth-[A-Za-z0-9_-]{20,200}",key):
+            raise ValueError("Invalid enrollment")
+        dest = Path("/run/tv-kiosk-reporting")
+        with tempfile.NamedTemporaryFile(dir=dest,delete=False) as f:
+            f.write(key)
+        os.replace(f.name,dest/"enrollment")
+        return tail_admin.request(STATE,"enable")
+    action = re.fullmatch(r"tailscale:(enable|disable|reconnect|test|logout):[a-f0-9]{32}",job)
+    if action:
+        return tail_admin.request(STATE,action[1])
+    link = re.fullmatch(r"tslogin:([A-Za-z0-9+/=]{20,1600}):[a-f0-9]{32}",job)
+    if link and attachments is not None:
+        url = tail_admin.login()
+        if not url:
+            return "No pending login · enable or reconnect Tailscale first"
+        attachments["attachment"] = envelope.seal(link[1],url.encode())
+        return "Tailscale sign-in ready"
+    vpn = re.fullmatch(r"ethernet-vpn:(off|internet|full):[a-f0-9]{32}",job)
+    if vpn:
+        return ethernet_vpn.request(STATE,vpn[1],True)
     if job.startswith("samsung:"):
         parts = job.split(":")
         settings = " ".join(parts[1:-1])
@@ -226,6 +253,8 @@ def apply(job, attachments=None):
     if match:
         kind,payload = match.groups()
         if kind == "wifi":
+            if ethernet_vpn.status()["ethernet_vpn"] != "off":
+                return "Turn Ethernet VPN off first"
             ssid,password,hidden = json.loads(envelope.unseal(STATE,payload))
             if not isinstance(hidden,bool):
                 raise ValueError()

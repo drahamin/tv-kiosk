@@ -23,6 +23,8 @@ from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
+port_control = runpy.run_path(str(ROOT / "app/ethernet_vpn.py"))
+tail_control = runpy.run_path(str(ROOT / "app/tail_admin.py"))
 software_snapshot = runpy.run_path(str(ROOT / "app/software.py"))["snapshot"]
 HARDWARE_PROFILE = os.environ.get("KIOSK_HARDWARE_PROFILE", "multi").strip().lower()
 KIOSK_VARIANT = os.environ.get("KIOSK_VARIANT", "auto").strip().lower()
@@ -588,6 +590,36 @@ def save_remote(form):
     atomic_text_write(STATE_DIR/"remote-controls"," ".join([enabled,speed,*values])+"\n")
 
 
+def ethernet_panel(session):
+    ts = tail_control["status"]()
+    stats = "".join(f'<div><small>{label}</small><br>{html.escape(ts["tailscale_"+key])}</div>'
+        for key,label in [("state","Tailscale"),("name","Device"),("ip","VPN address"),("version","Version"),("exit","Miami exit"),("test","Last test")]
+        if ts["tailscale_"+key])
+    buttons = "".join(f'<button type="submit" name="action" value="{action}">{action.title()}</button>'
+        for action in tail_control["ACTIONS"] if (action=="enable") != ts["tailscale_enabled"])
+    info = port_control["status"]()
+    enabled = info["ethernet_vpn_ready"]
+    mode = info["ethernet_vpn"]
+    choices = "".join(f'<option value="{key}"{" selected" if key==mode else ""}{" disabled" if not enabled and key!="off" else ""}>{html.escape(label)}</option>'
+                      for key,label in port_control["MODES"].items())
+    return f"""<section class="card"><div class="card-head"><h2>Tailscale · Miami</h2></div>
+    <form class="body" method="post" action="/admin/tailscale">
+    <input type="hidden" name="csrf" value="{session['csrf']}">
+    <div class="grid">{stats}</div>
+    <p>Use Miami HA → Pi TV Kiosk for secure sign-in. Reconnecting, disabling or signing out stops Ethernet sharing.</p>
+    <label class="check"><input type="checkbox" name="confirm">Confirm disconnect or sign out</label>
+    <div class="actions">{buttons}</div></form></section>
+    <section class="card"><div class="card-head"><h2>Ethernet VPN</h2></div>
+    <form class="body" method="post" action="/admin/ethernet-vpn">
+    <input type="hidden" name="csrf" value="{session['csrf']}">
+    <strong>{html.escape(info['ethernet_vpn_status'])}</strong>
+    <p>Wi-Fi remains the kiosk connection. Internet only blocks private networks. Full access also allows the Miami and nearby Wi-Fi networks.</p>
+    <label>Wired device<select name="mode">{choices}</select></label>
+    <label class="check"><input type="checkbox" name="isolated">I’ll unplug Ethernet before enabling, then connect one device directly, never a router or switch.</label>
+    <div class="actions"><button type="submit"{" disabled" if not enabled and mode=="off" else ""}>Apply Ethernet mode</button></div>
+    </form></section>"""
+
+
 def remote_panel(session):
     try:
         enabled, speed, *values = (STATE_DIR/"remote-controls").read_text().split()
@@ -721,6 +753,7 @@ def admin_page(config, session, message="", error=False, snapshot=None):
 <section class="card"><div class="card-head"><span class="eyebrow">DISPLAY DIAGNOSTICS</span><h2>HDMI &amp; Remote</h2></div><div class="body"><div class="stats">{hdmi_status}</div>{remote_panel(session)}</div></section>
 
 {tv_keyboard}
+{ethernet_panel(session)}
 <section class="card"><div class="card-head"><span class="eyebrow">HARDWARE</span><h2>Raspberry Pi health</h2></div><div class="body"><div class="stats" id="hardware-stats">{hardware}</div></div></section>
 <section class="card"><div class="card-head"><span class="eyebrow">PI TV KIOSK · MIAMI SHORES RESIDENCE</span><h2>{checkin}</h2></div><div class="body"><details><summary>How to reconnect from your phone</summary><p>When Ethernet and saved Wi-Fi are unavailable, join the Pi-TV network shown on the TV. Use the password on screen and open <strong>http://10.42.0.1</strong>. Choose a network or type a hidden name. Saved networks remain available.</p></details></div></section>
 <section class="card"><div class="card-head"><span class="eyebrow">NETWORK STATUS</span><h2>Current connection</h2></div><div class="body"><div class="stats" id="network-stats">{network}</div></div></section>
@@ -910,7 +943,16 @@ class Handler(BaseHTTPRequestHandler):
             if not hmac.compare_digest(form.get("csrf", ""), session["csrf"]):
                 self.reply(403, "text/plain; charset=utf-8", "Invalid security token\n")
                 return
-            if path == "/admin/remote":
+            if path == "/admin/tailscale":
+                action = form.get("action","")
+                if action in ("disable","logout","reconnect") and form.get("confirm")!="on":
+                    raise ValueError("Confirm disconnection first.")
+                message = tail_control["request"](STATE_DIR,action)
+                self.reply(200,"text/html; charset=utf-8",admin_page(load_config(),session,message))
+            elif path == "/admin/ethernet-vpn":
+                message = port_control["request"](STATE_DIR,form.get("mode",""),form.get("isolated")=="on")
+                self.reply(200,"text/html; charset=utf-8",admin_page(load_config(), session, message))
+            elif path == "/admin/remote":
                 save_remote(form)
                 self.reply(200, "text/html; charset=utf-8", admin_page(load_config(), session, "Samsung remote settings saved. Changes apply on the next press."))
             elif path == "/admin/settings":
@@ -921,6 +963,8 @@ class Handler(BaseHTTPRequestHandler):
                 config = save_config({**display_fields, "title": form.get("title", ""), "listen_port": form.get("listen_port", "8999"), "rotation_seconds": form.get("rotation_seconds", "45"), "transition_seconds": form.get("transition_seconds", "0.7"), "zoom_percent": form.get("zoom_percent", "100"), "audio_enabled": form.get("audio_enabled") == "on", "audio_volume": form.get("audio_volume", "60"), "secondary_display_enabled": form.get("secondary_display_enabled") == "on", "secondary_display_url": form.get("secondary_display_url", "http://192.168.0.10:8123"), "secondary_zoom_percent": form.get("secondary_zoom_percent", "100"), "show_status": form.get("show_status") == "on", "setup_complete": form.get("setup_complete") == "on", "background": form.get("background", "#080706"), "theme": form.get("theme", "rahamin"), "pages": [{"name": form.get(f"page_{i}_name", ""), "url": form.get(f"page_{i}_url", ""), "enabled": form.get(f"page_{i}_enabled") == "on"} for i in range(1, MAX_PAGES + 1)]})
                 self.reply(200, "text/html; charset=utf-8", admin_page(config, session, "Settings saved. The live playlist will reload automatically."))
             elif path == "/admin/network":
+                if port_control["status"]()["ethernet_vpn"] != "off":
+                    raise ValueError("Turn Ethernet VPN off before changing network settings.")
                 if not Path("/etc/systemd/system/tv-kiosk-network.path").exists():
                     raise ValueError("The protected network service is not installed yet; allow the Miami HA updater to finish and try again")
                 request = validate_network_request(form)

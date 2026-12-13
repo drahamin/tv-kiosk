@@ -31,6 +31,9 @@ if [ "${KIOSK_VARIANT:-auto}" = mom ] && [ "$KIOSK_USER" = kiosk ]; then
   fi
 fi
 # Maintenance is independent of the dashboard edge and must not block updates.
+if [ "$KIOSK_USER" = kiosk ] && [ -f "$APP_DIR/pilot/pitv-manager.timer" ]; then
+  sh "$APP_DIR/pilot/install.sh" "$APP_DIR" || echo "Optional Tailscale controller unavailable" >&2
+fi
 if [ "${KIOSK_VARIANT:-auto}" = mom ]; then
   KIOSK_APP_DIR="$APP_DIR" sh "$APP_DIR/scripts/apply-mom-maintenance.sh" mom ||
     echo "Mom maintenance tunnel needs attention; continuing kiosk setup" >&2

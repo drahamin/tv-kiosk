@@ -1,0 +1,8 @@
+[Unit]
+Description=Pi TV Kiosk Tailscale management checks
+[Timer]
+OnBootSec=30
+OnUnitInactiveSec=15
+AccuracySec=2
+[Install]
+WantedBy=timers.target

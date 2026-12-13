@@ -1,0 +1,14 @@
+[Unit]
+Description=Pi TV Kiosk · ethernet-vpn
+After=pitv-exit.service NetworkManager.service
+BindsTo=pitv-exit.service
+
+[Service]
+RuntimeDirectory=pi-tv-port
+UMask=0022
+KillMode=mixed
+ExecStart=/usr/bin/python3 -I /usr/local/lib/pi-tv-port/ethernet-vpn.py
+TimeoutStopSec=45
+
+[Install]
+WantedBy=multi-user.target
