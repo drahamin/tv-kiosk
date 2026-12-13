@@ -43,9 +43,10 @@ def validate(fields):
     return ssid, password, fields.get("hidden") == "yes"
 
 
-def activate(ssid, password, hidden=False, ap=False):
+def activate(ssid, password, hidden=False, ap=False, save_only=False):
     ident = str(uuid.uuid4())
-    path = RUN / f"pi-tv-{ident}.nmconnection"
+    directory = Path("/etc/NetworkManager/system-connections") if save_only else RUN
+    path = directory / f"pi-tv-{ident}.nmconnection"
     name = AP if ap else "Pi TV WiFi " + ident[:8]
     mode = "ap\nband=bg" if ap else "infrastructure"
     ipv4 = "shared\naddress1=" + IP + "/24" if ap else "auto"
@@ -56,7 +57,7 @@ id={name}
 uuid={ident}
 type=wifi
 interface-name=wlan0
-autoconnect=false
+autoconnect={"true" if save_only else "false"}
 [wifi]
 mode={mode}
 ssid={encoded}
@@ -69,7 +70,7 @@ method={ipv4}
 [ipv6]
 method={"disabled" if ap else "auto"}
 """
-    RUN.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with path.open("x") as f:
         os.fchmod(f.fileno(), 0o600)
         f.write(config)
@@ -77,6 +78,9 @@ method={"disabled" if ap else "auto"}
     try:
         if nm("connection","load",str(path)) is None:
             return None
+        if save_only:
+            success = True
+            return ident
         if nm("connection","up","uuid",ident,"ifname","wlan0") is None:
             return None
         if not ap:

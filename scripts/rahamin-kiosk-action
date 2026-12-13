@@ -10,6 +10,9 @@ case "${1:-}" in
   force-update)
     systemctl start --no-block tv-kiosk-update.service
     ;;
+  shutdown)
+    systemd-run --quiet --unit=rahamin-kiosk-shutdown --on-active=5s /usr/bin/systemctl poweroff
+    ;;
   reboot)
     systemd-run --quiet --unit=rahamin-kiosk-reboot --on-active=3s /usr/bin/systemctl reboot
     ;;

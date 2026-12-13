@@ -20,6 +20,8 @@ if not (ROOT / ".git").exists():
     ROOT = Path(__file__).resolve().parents[1]
 sys.path.append(str(ROOT / "app"))
 import sites
+sys.path.insert(0,str(ROOT/"scripts"))
+import kiosk_envelope as envelope
 
 STATE = Path.home() / ".config/tv-kiosk"
 MANAGER = "MCowBQYDK2VwAyEAUe34tLYggHi+VlHtAdEGHLkDSFMcgUM8dW/syOqKjAQ="
@@ -119,17 +121,77 @@ def report():
         zoom1=cfg.get("zoom_percent",100),zoom2=cfg.get("secondary_zoom_percent",100))
 
 
-def apply(job):
-    if not re.fullmatch(r"(update|restart|display:[12]:(miami|baiamonte):[0-9]{2,3}):[0-9a-f]{32}",job):
+def diagnostics():
+    # Only known events, never arbitrary journal lines, credentials or URLs.
+    lines = [time.strftime("%Y-%m-%d %H:%M:%S %Z")]
+    for unit in ("tv-kiosk-web","tv-kiosk-update.timer","tv-kiosk-network.path","tv-kiosk-wifi-recovery.timer"):
+        lines.append(unit+": "+status("is-active",unit))
+    events = ("Loaded kiosk playlist","Kiosk page connection restored","Kiosk page reported a stale connection",
+              "Transient Cloudflare/network error","Chromium fullscreen acknowledgement delayed",
+              "Baiamonte second display connection restored","Both Mom HDMI inputs are ready")
+    try:
+        journal = cmd("journalctl","--user","-u","tv-kiosk-browser.service","-n","80","--no-pager","-o","short-iso").decode(errors="replace")
+        recent = [line[:19]+" "+event for line in journal.splitlines() for event in events
+                  if event in line and re.match(r"^[0-9T:-]{19}",line)]
+    except (OSError,subprocess.SubprocessError):
+        recent = []
+    lines.extend(recent[-12:] or ["No readable recent browser events"])
+    return "\n".join(lines).encode()
+
+
+def preview(port):
+    import runpy
+    browser = runpy.run_path(str(ROOT/"scripts/browser-controller.py"))
+    debug = browser["DEBUG_PORT"] + port - 1
+    origins = {url.rstrip("/") for routes in (sites.LOCAL,sites.EDGE,sites.MTLS) for url in routes.values()}
+    for tab in browser["devtools"]("/json/list",port=debug):
+        if tab.get("type")!="page" or tab.get("url","").split("#")[0].rstrip("/") not in origins:
+            continue
+        ws = tab["webSocketDebuggerUrl"]
+        if urlsplit(ws).port != debug:
+            continue
+        viewport = browser["websocket_command"](ws,"Page.getLayoutMetrics")["cssLayoutViewport"]
+        width,height = viewport["clientWidth"],viewport["clientHeight"]
+        if not (0 < width <= 8192 and 0 < height <= 8192):
+            raise ValueError("Invalid viewport")
+        result = browser["websocket_command"](ws,"Page.captureScreenshot",{
+            "format":"jpeg","quality":55,"clip":{"x":0,"y":0,"width":width,"height":height,"scale":min(1,800/max(width,height))}},timeout=8)
+        image = base64.b64decode(result["data"],validate=True)
+        if image.startswith(b"\xff\xd8") and len(image)<=160000:
+            return image
+    raise ValueError("No supported dashboard")
+
+
+def apply(job, attachments=None):
+    match = re.fullmatch(r"(logs|preview1|preview2|wifi):([A-Za-z0-9+/=]{20,1600}):[0-9a-f]{32}",job)
+    if match:
+        kind,payload = match.groups()
+        if kind == "wifi":
+            ssid,password,hidden = json.loads(envelope.unseal(STATE,payload))
+            if not isinstance(hidden,bool):
+                raise ValueError()
+            path = STATE/"network-request.json"
+            with tempfile.NamedTemporaryFile(dir=STATE,mode="w") as tmp:
+                json.dump(dict(operation="save-wifi",ssid=ssid,password=password,hidden=hidden),tmp)
+                tmp.flush()
+                os.link(tmp.name,path)
+            return "Wi-Fi save requested"
+        if attachments is None:
+            raise ValueError()
+        content = diagnostics() if kind=="logs" else preview(int(kind[-1]))
+        attachments["attachment"] = envelope.seal(payload,content)
+        return "Diagnostics received" if kind=="logs" else "HDMI "+kind[-1]+" preview received"
+    if not re.fullmatch(r"(update|restart|reboot|shutdown|start-display|stop-display|display:[12]:(miami|baiamonte):[0-9]{2,3}):[0-9a-f]{32}",job):
         raise ValueError("Unknown action")
-    if job.startswith("update:"):
+    action = job.split(":")[0]
+    if action in ("update","reboot","shutdown","start-display","stop-display"):
         if not Path("/etc/systemd/system/tv-kiosk-action.path").exists():
             raise ValueError("Update watcher missing")
         with tempfile.NamedTemporaryFile(dir=STATE) as tmp:
-            tmp.write(b"force-update\n")
+            tmp.write((("force-update" if action=="update" else action)+"\n").encode())
             tmp.flush()
             os.link(tmp.name, STATE/"action-request")
-        return "Update requested"
+        return action.capitalize()+" requested"
     if job.startswith("restart:"):
         cmd("systemctl","--user","restart","--no-block","tv-kiosk-browser.service")
         return "Browser restart requested"
@@ -255,6 +317,19 @@ def main():
             print("Mom layout pending:", exc)
     ack = STATE/"fleet-result.json"
     info = {**report(), **json.loads(read(ack,"{}"))}
+    if info.get("last_action") == "Wi-Fi save requested":
+        try:
+            network = STATE/"network-status.json"
+            if network.stat().st_mtime >= ack.stat().st_mtime-1 and not (STATE/"network-request.json").exists():
+                info["last_action"] = "Wi-Fi profile saved" if json.loads(network.read_text())["ok"] else "Wi-Fi save failed"
+        except (OSError,KeyError,ValueError,TypeError):
+            pass
+    try:
+        info["transfer"] = envelope.certificate(STATE)
+        signal = cmd("nmcli","-t","-f","IN-USE,SIGNAL","device","wifi","list","--rescan","no").decode()
+        info["signal"] = next((s[2:]+"%" for s in signal.splitlines() if re.fullmatch(r"\*:\d{1,3}",s)),"—")
+    except (OSError,subprocess.SubprocessError):
+        pass
     job = check_in(info, key)
     if os.environ.get("RUNTIME_DIRECTORY") == "/run/tv-kiosk-reporting":
         try:
@@ -263,11 +338,15 @@ def main():
         except (OSError, KeyError):
             pass
     if job and job != info.get("ack"):
+        extra = {}
         try:
-            result = apply(job)
-        except (OSError,ValueError,subprocess.SubprocessError):
+            result = apply(job,extra)
+        except (OSError,ValueError,RuntimeError,TypeError,KeyError,subprocess.SubprocessError):
             result = "Request failed — check kiosk"
         sites.store(ack,dict(ack=job,last_action=result))
+        if extra:
+            time.sleep(1.1)
+            check_in(dict(info,ack=job,last_action=result,**extra),key)
 
 
 if __name__ == "__main__":

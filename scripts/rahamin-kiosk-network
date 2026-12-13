@@ -146,6 +146,15 @@ def main():
     try:
         data = json.loads(REQUEST.read_text(encoding="utf-8"))
         REQUEST.unlink(missing_ok=True)
+        if data.get("operation") == "save-wifi":
+            import runpy
+            helper = runpy.run_path("/opt/tv-kiosk/scripts/setup-wifi.py")
+            fields = dict(ssid=data["ssid"],password=data["password"],
+                          hidden="yes" if data.get("hidden") is True else "no")
+            if not helper["activate"](*helper["validate"](fields),save_only=True):
+                raise ValueError("Cannot save network")
+            write_status(True,"Wi-Fi profile saved")
+            return
         apply(data)
         write_status(True, "Network configuration applied")
     except Exception as exc:
