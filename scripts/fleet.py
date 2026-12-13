@@ -46,7 +46,10 @@ def cmd(*args):
 
 
 def status(*args):
-    return subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=4).stdout.strip()
+    try:
+        return subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=4).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
 
 
 def mom_route(site):

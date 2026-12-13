@@ -11,6 +11,10 @@ spec.loader.exec_module(agent)
 
 
 class Routes(unittest.TestCase):
+    def test_service_timeout_is_not_fatal(self):
+        with patch.object(agent.subprocess, "run", side_effect=agent.subprocess.TimeoutExpired("systemctl",4)):
+            self.assertEqual(agent.status("is-active","tv-kiosk-maintenance.service"),"unknown")
+
     def test_private_existing_unit_config(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"fleet-reporting.env"
