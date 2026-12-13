@@ -76,7 +76,7 @@ def mom_route(site):
 
 
 def mom_layout(cfg, *, initial=False, existing=""):
-    names = [output["primary"] for output in cfg["outputs"]]
+    names = [sites.PAIR[0] if output["primary"] == sites.COMBINED else output["primary"] for output in cfg["outputs"]]
     routes = {site: mom_route(site) for site in set(names)}
     if initial and not routes[names[0]]:
         # Preserve a previously configured single dashboard without depending
@@ -152,7 +152,7 @@ def report():
     profile = read(STATE/"remote-profile")
     if not REMOTE_PATTERN.fullmatch(samsung):
         samsung = REMOTE_DEFAULT
-    return dict(**modes, **ethernet_vpn.status(), **tail_admin.status(), tailscale_enroll="v1", software=sw, extra_sites="v1", name=socket.gethostname(), version=version, checked=sw.get("checked",0), updated=installed,
+    return dict(**modes, **ethernet_vpn.status(), **tail_admin.status(), tailscale_enroll="v1", software=sw, extra_sites="v1", combined_rotation="v1" if modes else "", name=socket.gethostname(), version=version, checked=sw.get("checked",0), updated=installed,
         samsung=samsung,samsung_profile=profile if profile in ("classic","smart") else "auto",
         samsung_last=read(STATE/"remote-last.status","")[:100],
         model=read("/proc/device-tree/model"), disk=f"{shutil.disk_usage('/').free//1048576} MB free",
@@ -277,7 +277,7 @@ def apply(job, attachments=None):
         content = diagnostics() if kind=="logs" else preview(int(kind[-1]))
         attachments["attachment"] = envelope.seal(payload,content)
         return "Diagnostics received" if kind=="logs" else "HDMI "+kind[-1]+" preview received"
-    if not re.fullmatch(r"(update|restart|reboot|shutdown|start-display|stop-display|display:[12]:(miami|baiamonte|airport|baiamonte_ais|adsb|ais):[0-9]{2,3}):[0-9a-f]{32}",job):
+    if not re.fullmatch(r"(update|restart|reboot|shutdown|start-display|stop-display|display:[12]:(miami|baiamonte|baiamonte_miami|airport|baiamonte_ais|adsb|ais):[0-9]{2,3}):[0-9a-f]{32}",job):
         raise ValueError("Unknown action")
     action = job.split(":")[0]
     if action in ("update","reboot","shutdown","start-display","stop-display"):
@@ -292,6 +292,8 @@ def apply(job, attachments=None):
         cmd("systemctl","--user","restart","--no-block","tv-kiosk-browser.service")
         return "Browser restart requested"
     _, port, site, zoom, _ = job.split(":")
+    if site == sites.COMBINED and os.getenv("KIOSK_HARDWARE_PROFILE") == "zero":
+        raise ValueError("Combined rotation requires Chromium")
     path = STATE/"kiosk.json"
     with sites.lock(path):
         raw = json.loads(path.read_text())
@@ -307,7 +309,7 @@ def apply(job, attachments=None):
             cfg = mom_layout(cfg)
         sites.backup(path, raw)
         sites.store(path, cfg)
-    return f"Saved HDMI {port}: {site.title()} {zoom}%"
+    return f"Saved HDMI {port}: {sites.label(site)} {zoom}%"
 
 
 def installed_access(path):

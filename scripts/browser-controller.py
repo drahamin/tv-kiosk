@@ -84,6 +84,8 @@ def load_config():
         raise ValueError("Pi TV Kiosk requires one to five enabled pages")
     return {
         "title": str(config.get("title", "Pi TV Kiosk")),
+        "combined": tuple(not PAIRING.is_file() and o.get("primary")==sites.COMBINED
+                          for o in config.get("outputs", [])),
         "rotation_seconds": max(5, int(config.get("rotation_seconds", 45))),
         "zoom_percent": int(config.get("zoom_percent", 100)),
         "audio_enabled": bool(config.get("audio_enabled", True)),
@@ -432,10 +434,91 @@ def resolved_dashboard_url(url):
     return url
 
 
+TILE_SAMPLE = """(() => {
+ const el = id => document.getElementById(id);
+ const selector = el('page-select');
+ const tiles = [...document.querySelectorAll('.screen[data-screen]')].filter(n=>!n.hidden);
+ const vineyard = tiles.length > 0;
+ if (!vineyard && !selector?.options.length) return null;
+ const ids = vineyard ? tiles.map(n=>n.dataset.screen) : Array.from(selector.options,n=>n.value);
+ const index = vineyard ? tiles.findIndex(n=>n.classList.contains('active')) : selector.selectedIndex;
+ return [performance.timeOrigin,ids,index,
+   el('pause')?.getAttribute('aria-label')?.startsWith('Resume') ||
+   el('tvControlPanel')?.hidden===false,
+   Number(el(vineyard?'tvCycle':'seconds')?.value)|| (vineyard?25:35)];
+})()"""
+
+
+class CombinedRotation:
+    """One dashboard per HDMI at a time. Observe its own enabled tile list."""
+    def __init__(self):
+        self.site = sites.PAIR[0]
+        self.document = None
+        self.next_check = 0
+        self.probe_at = 0
+        self.url = None
+
+    def complete(self, sample, now):
+        stamp, ids, index, paused, seconds = sample
+        if not ids or not 0 <= index < len(ids):
+            return False
+        identity = (stamp, tuple(ids))
+        if identity != self.document:
+            self.document = identity
+            self.seen = set()
+            self.last = None
+            self.started = now
+        if paused:
+            self.started = now
+            return False
+        done = (len(ids)==1 and now-self.started >= max(10, seconds)) or (
+            len(ids)>1 and index==0 and self.last==len(ids)-1 and len(self.seen)==len(ids))
+        self.seen.add(index)
+        self.last = index
+        if done:
+            self.started = now
+            self.seen = {index}
+        return done
+
+    def tick(self, port, now):
+        if now < self.next_check:
+            return self.url
+        self.next_check = now + 1
+        other = sites.PAIR[1] if self.site == sites.PAIR[0] else sites.PAIR[0]
+        if not self.url or now >= self.probe_at:
+            self.probe_at = now + 60
+            for site in (self.site, other):
+                url = preferred_route(site)
+                if tv_available(url, site):
+                    if url != self.url:
+                        self.site, self.url, self.document = site, url, None
+                        return url
+                    break
+            else:
+                self.probe_at = self.next_check = now + PAGE_RETRY_SECONDS
+                return self.url
+        try:
+            target = next((t for t in devtools("/json/list",port=port) if
+                           t.get("type")=="page" and dashboard_origin(t.get("url"))==dashboard_origin(self.url)), None)
+            if target:
+                result = websocket_command(target["webSocketDebuggerUrl"],"Runtime.evaluate",
+                    {"expression":TILE_SAMPLE,"returnByValue":True},timeout=1)
+                sample = result.get("result",{}).get("value")
+                if sample and self.complete(sample,now):
+                    url = preferred_route(other)
+                    if tv_available(url,other):
+                        self.site,self.url,self.document = other,url,None
+                        self.probe_at = now + 60
+        except (OSError, RuntimeError, KeyError, ValueError, TypeError):
+            pass
+        return self.url
+
+
 def resolved_config(config):
     result = {**config}
-    result["pages"] = [{**page, "url": resolved_dashboard_url(page["url"])} for page in config["pages"]]
-    if config.get("secondary_display_enabled"):
+    flags = config.get("combined", ())
+    result["pages"] = [{**page, "url": page["url"] if flags and flags[0] else resolved_dashboard_url(page["url"])} for page in config["pages"]]
+    if config.get("secondary_display_enabled") and not (len(flags)>1 and flags[1]):
         result["secondary_display_url"] = resolved_dashboard_url(config.get("secondary_display_url", ""))
     return result
 
@@ -1040,6 +1123,7 @@ def mom_single_config(config, selected):
     if (selected == "HDMI-A-2" and config.get("secondary_display_enabled")
             and config.get("secondary_display_url")):
         return dict(config, zoom_percent=config.get("secondary_zoom_percent", 100),
+                    combined=config.get("combined",())[1:],
                     pages=[dict(name="HDMI 2", url=config["secondary_display_url"])])
     return config
 
@@ -1360,12 +1444,24 @@ def supervise():
                 {selected: DEBUG_PORT} if selected else {}
             )
             hdmi_recovery = HdmiPictureRecovery(assigned, outputs or ())
+            rotations = {}
             while running and process.poll() is None:
                 hdmi_recovery.tick(time.monotonic())
                 raw_config = load_config()
                 if mom_hotplug is not None and not dual:
                     raw_config = mom_single_config(raw_config, selected)
                 config = resolved_config(raw_config)
+                for offset in range(2 if dual else 1):
+                    flags = raw_config.get("combined", ())
+                    if offset >= len(flags) or not flags[offset]:
+                        rotations.pop(offset, None)
+                        continue
+                    rotation = rotations.setdefault(offset, CombinedRotation())
+                    route = rotation.tick(DEBUG_PORT + offset, time.monotonic())
+                    if route and offset:
+                        config["secondary_display_url"] = route
+                    elif route:
+                        config["pages"][0]["url"] = route
                 if secondary_process is not None and secondary_process.poll() is not None:
                     if KIOSK_VARIANT == "mom":
                         mom_dual_failed = True
@@ -1395,11 +1491,19 @@ def supervise():
                     secondary_url = config["secondary_display_url"]
                     secondary_waiting = True
                     next_secondary_retry = 0
-                new_fingerprint = json.dumps(config, sort_keys=True)
+                primary_config = dict(config, combined=config.get("combined", ())[:1])
+                primary_config.pop("secondary_display_url", None)
+                new_fingerprint = json.dumps(primary_config, sort_keys=True)
                 if new_fingerprint != fingerprint:
                     configure_audio(config)
                     if len(config["pages"]) == 1:
-                        reachable_url = wait_for_page(raw_config["pages"][0]["url"], process)
+                        if 0 in rotations:
+                            reachable_url = rotations[0].url
+                            if not reachable_url:
+                                time.sleep(1)
+                                continue
+                        else:
+                            reachable_url = wait_for_page(raw_config["pages"][0]["url"], process)
                         if reachable_url == "":
                             continue
                         if not reachable_url:

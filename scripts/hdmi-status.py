@@ -157,6 +157,8 @@ def card_action(action, offset, runtime, state=STATE, now=None):
         if config.get("secondary_display_enabled"):
             configured.append(config["secondary_display_url"])
         allowed = {runtime["dashboard_origin"](u) for u in configured}
+        if any(config.get("combined", ())):
+            allowed.update(runtime["dashboard_origin"](u) for k in sites.PAIR for u in sites.routes(k))
         for site in sites.LOCAL:
             routes = sites.routes(site)
             if any(u.rstrip("/") == r.rstrip("/") for u in configured for r in routes):
@@ -223,7 +225,7 @@ def card_action(action, offset, runtime, state=STATE, now=None):
         def picker(keys, selected, current, note="↑ ↓ Choose · OK Switch · Back Cancel"):
             rows = []
             for key in keys:
-                name = sites.EXTRA[key][0] if key in sites.EXTRA else key.title()
+                name = sites.label(key)
                 rows.append((("› " if selected==key else "")+name,"Current" if key==current else ""))
             if show(f"Choose dashboard · HDMI {offset+1}",rows,note,require=True):
                 write_card("dashboards",keys=keys,selected=selected,current=current)
@@ -241,6 +243,9 @@ def card_action(action, offset, runtime, state=STATE, now=None):
                 return False
             live = available(runtime,[k for k in sites.LOCAL if k!=current])
             keys = [k for k in sites.LOCAL if k==current or k in live]
+            if current==sites.COMBINED or (runtime.get("HARDWARE_PROFILE")!="zero" and
+                                           all(k==current or k in live for k in sites.PAIR)):
+                keys.insert(2,sites.COMBINED)
             return picker(keys,current,current) if live else picker(keys,current,current,"No other dashboards responding · Back to close")
         if action in ("close", "home"):
             marker.unlink(missing_ok=True)
@@ -280,7 +285,7 @@ def card_action(action, offset, runtime, state=STATE, now=None):
             return False
         if card.get("kind")=="dashboards":
             keys,selected,current = card["keys"],card["selected"],card["current"]
-            if selected not in keys or any(k not in sites.LOCAL for k in keys):
+            if selected not in keys or any(k not in (*sites.LOCAL,sites.COMBINED) for k in keys):
                 return False
             if action!="arm":
                 step = -1 if action in ("left","pick_update") else 1
@@ -288,7 +293,8 @@ def card_action(action, offset, runtime, state=STATE, now=None):
             if selected==current:
                 marker.unlink(missing_ok=True)
                 return show(close=True,require=True)
-            route = available(runtime,[selected]).get(selected)
+            start = sites.PAIR[0] if selected==sites.COMBINED else selected
+            route = available(runtime,[start]).get(start)
             if not route:
                 return picker([k for k in keys if k!=selected],current,current,"Dashboard unavailable · choose another")
             if not show("Switching dashboard",[],selected.replace("_"," ").title(),require=True):
@@ -301,7 +307,8 @@ def card_action(action, offset, runtime, state=STATE, now=None):
                 if output["primary"]!=current or (offset and not cfg.get("secondary_display_enabled")):
                     return show("Display changed",[],"Open the menu again.")
                 output["primary"]=selected
-                output[selected]=sites.LOCAL[selected]
+                if selected!=sites.COMBINED:
+                    output[selected]=sites.LOCAL[selected]
                 cfg=sites.normalize(cfg)
                 if offset:
                     cfg["pages"]=raw["pages"]

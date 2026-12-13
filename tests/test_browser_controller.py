@@ -12,6 +12,47 @@ spec.loader.exec_module(controller)
 
 
 class BrowserControllerTests(unittest.TestCase):
+    def test_combined_observes_enabled_tiles_pause_and_reload(self):
+        rotation = controller.CombinedRotation()
+        def step(i, stamp=1, paused=False):
+            return rotation.complete([stamp,["0","2","5"],i,paused,25],0)
+        self.assertFalse(step(0))
+        self.assertFalse(step(2))
+        self.assertFalse(step(0))
+        self.assertFalse(step(1))
+        self.assertFalse(step(2,paused=True))
+        self.assertFalse(step(2))
+        self.assertTrue(step(0))
+        self.assertFalse(step(1))
+        self.assertFalse(step(2,stamp=2))
+        self.assertFalse(step(0,stamp=2))
+
+    def test_combined_independent_output_wraps_and_fallback(self):
+        first, second = controller.CombinedRotation(), controller.CombinedRotation()
+        local = controller.sites.LOCAL
+        def targets(path,port):
+            return [dict(type="page",url=first.url,webSocketDebuggerUrl="ws://test")]
+        with patch.object(controller,"preferred_route",side_effect=local.get), \
+             patch.object(controller,"tv_available",return_value=True) as ready, \
+             patch.object(controller,"devtools",side_effect=targets), \
+             patch.object(controller,"websocket_command") as ws:
+            self.assertEqual(first.tick(9222,0),local["baiamonte"])
+            self.assertEqual(second.tick(9223,0),local["baiamonte"])
+            for t,i in enumerate([0,1,0,0,1,0,1,0],1):
+                ready.return_value = t!=6
+                ws.return_value={"result":{"value":[1,["a","b"],i,False,30]}}
+                self.assertEqual(first.tick(9222,t),local["miami" if 3<=t<8 else "baiamonte"])
+            self.assertEqual(second.url,local["baiamonte"])
+
+    def test_combined_config_and_single_tile(self):
+        sites = controller.sites
+        cfg=sites.normalize({"outputs":[dict(sites.LOCAL,primary=sites.COMBINED)]*2})
+        self.assertEqual(cfg["pages"][0]["name"],"Baiamonte/Miami")
+        self.assertEqual(cfg["secondary_display_url"],sites.LOCAL["baiamonte"])
+        self.assertEqual(sites.normalize(cfg),cfg)
+        r=controller.CombinedRotation()
+        self.assertEqual([r.complete([1,["only"],0,False,35],t) for t in (0,34,35)],[False,False,True])
+
     def test_badge_identifier_is_stable_and_distinguishes_boards(self):
         with tempfile.TemporaryDirectory() as directory:
             first, second = [Path(directory) / name for name in ("a", "b")]

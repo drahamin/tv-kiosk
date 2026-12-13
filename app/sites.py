@@ -7,6 +7,8 @@ from copy import deepcopy
 from contextlib import contextmanager
 from urllib.parse import urlparse
 
+COMBINED = "baiamonte_miami"
+PAIR = ("baiamonte", "miami")
 LOCAL = {"miami": "http://192.168.86.10:8106/", "baiamonte": "http://192.168.0.10:8101/"}
 MTLS = {"miami": "http://127.0.0.1:18206/", "baiamonte": "http://127.0.0.1:18201/"}
 EDGE = {"miami": "http://127.0.0.1:18106/", "baiamonte": "http://127.0.0.1:18101/"}
@@ -19,6 +21,12 @@ EXTRA = {
 LOCAL.update({key:value[1] for key,value in EXTRA.items()})
 EDGE.update(airport="http://127.0.0.1:18999/tv", adsb="http://127.0.0.1:18998/tv",
             ais="http://127.0.0.1:18199/tv?area=miami")
+
+
+def label(site):
+    if site == COMBINED:
+        return "Baiamonte/Miami"
+    return EXTRA[site][0] if site in EXTRA else site.title()
 
 
 def routes(site):
@@ -81,7 +89,7 @@ def normalize(raw):
     if not isinstance(outputs, list) or len(outputs) != 2:
         raise ValueError("Two HDMI settings required")
     for output in outputs:
-        if not isinstance(output, dict) or output.get("primary") not in LOCAL:
+        if not isinstance(output, dict) or output.get("primary") not in (*LOCAL, COMBINED):
             raise ValueError("Choose a supported dashboard")
         for key in EXTRA:
             output[key] = LOCAL[key]
@@ -94,6 +102,9 @@ def normalize(raw):
                 raise ValueError("Invalid dashboard address")
     first, second = outputs
     key = first["primary"]
-    data["pages"] = [dict(name=EXTRA[key][0] if key in EXTRA else key.title(), url=first[key], enabled=True)]
-    data["secondary_display_url"] = second[second["primary"]]
+    def start(output):
+        site = output["primary"]
+        return LOCAL[PAIR[0]] if site == COMBINED else output[site]
+    data["pages"] = [dict(name=label(key), url=start(first), enabled=True)]
+    data["secondary_display_url"] = start(second)
     return data
