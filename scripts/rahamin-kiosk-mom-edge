@@ -65,6 +65,11 @@ for line in Path("/etc/resolv.conf").read_text().splitlines():
         resolvers.append(str(ip) if ip.version == 4 else f"[{ip}]")
 if not resolvers:
     raise SystemExit("Waiting for network DNS configuration")
+# Avoid selecting unreachable AAAA records on IPv4-only networks.
+ipv6_routes = Path("/proc/net/ipv6_route")
+has_v6 = ipv6_routes.exists() and any(
+    line.startswith("0" * 32 + " 00 ") and line.split()[-1] != "lo"
+    for line in ipv6_routes.read_text().splitlines())
 for key, port in routes:
     origin = values.get(key, "")
     parsed = urlparse(origin)
@@ -82,13 +87,14 @@ server {{
     listen 127.0.0.1:{port};
     server_name _;
     location / {{
-        resolver {' '.join(resolvers)} valid=60s;
+        resolver {' '.join(resolvers)} valid=60s{'' if has_v6 else ' ipv6=off'};
         resolver_timeout 3s;
         set $kiosk_origin {upstream};
         proxy_pass $kiosk_origin$request_uri;
         proxy_http_version 1.1;
         proxy_ssl_server_name on;
         proxy_ssl_verify on;
+        proxy_ssl_verify_depth 4;
         proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
         proxy_ssl_name {parsed.hostname};
         proxy_set_header Host {parsed.hostname};

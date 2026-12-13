@@ -14,6 +14,27 @@ spec.loader.exec_module(release)
 
 
 class OffsiteRecovery(unittest.TestCase):
+    def test_mom_fallback_only_for_root_private_file(self):
+        import os
+        from types import SimpleNamespace
+        real_stat = os.fstat
+        def fixture_stat(fd):
+            meta = real_stat(fd)
+            return SimpleNamespace(st_uid=0, st_mode=meta.st_mode, st_size=meta.st_size)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,KIOSK_VARIANT="mom"):
+            path = Path(tmp)/"edge.env"
+            path.write_text("CLOUDFLARE_ACCESS_CLIENT_ID='fixture.id'\nCLOUDFLARE_ACCESS_CLIENT_SECRET=fixture.secret\n")
+            path.chmod(0o600)
+            with patch.object(os,"getuid",return_value=0), patch.object(os,"fstat",side_effect=fixture_stat):
+                self.assertEqual(release.mom_access(path),("fixture.id","fixture.secret"))
+                link = path.with_suffix(".link")
+                link.symlink_to(path)
+                self.assertEqual(release.mom_access(link),("",""))
+                with patch.dict(os.environ,KIOSK_VARIANT="rahamin"):
+                    self.assertEqual(release.mom_access(path),("",""))
+                path.chmod(0o644)
+                self.assertEqual(release.mom_access(path),("",""))
+
     def test_mom_early_reporting_without_edge(self):
         script = (ROOT/"scripts/apply-system-config.sh").read_text()
         early = script.split("# Older Mom images")[1].split("# Maintenance is independent")[0]
@@ -118,6 +139,7 @@ class OffsiteRecovery(unittest.TestCase):
             dns = Path(tmp)/"dns"
             dns.write_text("nameserver 192.168.1.1\nnameserver ::1\n")
             render = render.replace("/etc/resolv.conf",str(dns))
+            render = render.replace("/proc/net/ipv6_route",str(Path(tmp)/"routes"))
             def run():
                 return subprocess.check_output([sys.executable,"-c",render,source,output])
             base = "CLOUDFLARE_ACCESS_CLIENT_ID=fixture.id\nCLOUDFLARE_ACCESS_CLIENT_SECRET=fixture.secret\nMOM_BAIAMONTE_ORIGIN=https://vine.example.org\n"
@@ -131,6 +153,8 @@ class OffsiteRecovery(unittest.TestCase):
                 self.assertIn("listen 127.0.0.1:18101;",conf)
                 self.assertIn("resolver 192.168.1.1 [::1]",conf)
                 self.assertIn("proxy_ssl_verify on",conf)
+                self.assertIn("ipv6=off",conf)
+                self.assertIn("proxy_ssl_verify_depth 4;",conf)
                 self.assertIn("listen 127.0.0.1:"+("18106" if unified else "18998")+";",conf)
             source.write_text(base.replace("vine.example.org","mom-baiamonte-tv.rhmproxy.com")+
                               "MOM_MIAMI_ADSB_ORIGIN=https://legacy.example.org\n")

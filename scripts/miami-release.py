@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
+import stat
 import subprocess
 import sys
 import tempfile
@@ -18,10 +20,36 @@ CLOUD = "https://kiosk-checkin.rhmproxy.com"
 LIMIT = 24 * 1024**2
 
 
+def mom_access(path):
+    """Use the installed Mom edge identity only for the fixed HA origin."""
+    if os.getuid() != 0 or os.environ.get("KIOSK_VARIANT") != "mom":
+        return "", ""
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            meta = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0 or
+                    meta.st_mode & 0o077 or meta.st_size > 8192):
+                return "", ""
+            fields = {}
+            for line in stream.read(8193).decode("ascii").splitlines():
+                name, _, value = line.partition("=")
+                if name in ("CLOUDFLARE_ACCESS_CLIENT_ID","CLOUDFLARE_ACCESS_CLIENT_SECRET"):
+                    token, = shlex.split(value)
+                    if name in fields or not re.fullmatch(r"[A-Za-z0-9._-]{8,256}", token):
+                        return "", ""
+                    fields[name] = token
+            return fields["CLOUDFLARE_ACCESS_CLIENT_ID"], fields["CLOUDFLARE_ACCESS_CLIENT_SECRET"]
+    except (OSError, ValueError, KeyError):
+        return "", ""
+
+
 def access():
     if os.getuid() != 0:
         return fleet.ACCESS_ID, fleet.ACCESS_SECRET
     pair = fleet.installed_access(Path("/etc/tv-kiosk/fleet-reporting.env"))
+    if all(pair):
+        return pair
+    pair = mom_access(Path("/etc/tv-kiosk/mom-cloudflare.env"))
     if all(pair):
         return pair
     try:

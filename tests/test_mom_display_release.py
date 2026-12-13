@@ -14,6 +14,14 @@ spec.loader.exec_module(controller)
 
 
 class MomDisplayReleaseTests(unittest.TestCase):
+    def test_502_returns_to_display_loop_to_pick_up_repaired_settings(self):
+        process = MagicMock()
+        process.poll.side_effect = [None, 1]
+        with patch.object(controller,"KIOSK_VARIANT","mom"), patch.object(controller,"running",True), \
+             patch.object(controller,"page_reachable",return_value=False), patch.object(controller.time,"sleep"):
+            self.assertEqual(controller.wait_for_page("http://127.0.0.1:18101",process),"")
+            self.assertEqual(process.poll.call_count,1)
+
     a1 = {"name": "HDMI-A-1", "width": 3840, "height": 2160}
     a2 = {"name": "HDMI-A-2", "width": 3840, "height": 2160}
 

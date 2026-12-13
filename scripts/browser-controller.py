@@ -688,6 +688,10 @@ def wait_for_page(url, process):
             return candidate
         print(f"Page unavailable; retrying in {PAGE_RETRY_SECONDS} seconds: {candidate}", flush=True)
         time.sleep(PAGE_RETRY_SECONDS)
+        # Re-enter the controller so HDMI status and changed settings are
+        # processed even when the previous dashboard keeps returning 502.
+        if KIOSK_VARIANT == "mom":
+            return ""
     return None
 
 
@@ -1307,6 +1311,8 @@ def supervise():
                     configure_audio(config)
                     if len(config["pages"]) == 1:
                         reachable_url = wait_for_page(raw_config["pages"][0]["url"], process)
+                        if reachable_url == "":
+                            continue
                         if not reachable_url:
                             break
                         config["pages"][0]["url"] = reachable_url
