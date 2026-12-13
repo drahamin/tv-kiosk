@@ -140,8 +140,9 @@ def reconcile(row):
     install()
     row["version"]=VERSION
     if cmd("systemctl","is-active","pitv-exit.service",check=False)!="active":
-        if "dev wlan0 " not in cmd("ip","-4","route","get","1.1.1.1")+" ":
-            row["state"]="Waiting for Wi-Fi"
+        route = cmd("ip","-4","route","get","1.1.1.1")+" "
+        if not any("dev "+dev+" " in route for dev in ("wlan0","eth0")):
+            row["state"]="Waiting for Ethernet or Wi-Fi"
             return
         cmd("systemctl","start","pitv-exit.service")
         time.sleep(2)

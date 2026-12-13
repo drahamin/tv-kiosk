@@ -604,7 +604,14 @@ def ethernet_panel(session):
     info = port_control["status"]()
     enabled = info["ethernet_vpn_ready"]
     mode = info["ethernet_vpn"]
-    choices = "".join(f'<option value="{key}"{" selected" if key==mode else ""}{" disabled" if not enabled and key!="off" else ""}>{html.escape(label)}</option>'
+    ap=info.get("sharing_v")=="1"
+    radios="".join(f'<option value="{key}"{" selected" if info.get("sharing_radio")==key else ""}>{html.escape(label)}</option>'
+                   for key,label in port_control["RADIOS"].items())
+    sharing=f"""<label>Connection<select name="radio">{radios}</select></label>
+    <label>Hotspot name<input name="ssid" maxlength="32" value="{html.escape(info.get('sharing_ssid','Home'))}"></label>
+    <label>Hotspot password · required when enabling Wi-Fi sharing<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="63"></label>
+    <p>Auto prefers a supported USB radio. A hotspot may replace the Wi-Fi connection. Use Ethernet for setup.</p>""" if ap else ""
+    choices = "".join(f'<option value="{key}"{" selected" if key==mode else ""}{" disabled" if not (enabled or ap) and key!="off" else ""}>{html.escape(label)}</option>'
                       for key,label in port_control["MODES"].items())
     return f"""<section class="card"><div class="card-head"><h2>Tailscale · Miami</h2></div>
     <form class="body" method="post" action="/admin/tailscale">
@@ -613,14 +620,15 @@ def ethernet_panel(session):
     <p>Use Miami HA → Pi TV Kiosk for secure sign-in. Reconnecting, disabling or signing out stops Ethernet sharing.</p>
     <label class="check"><input type="checkbox" name="confirm">Confirm disconnect or sign out</label>
     <div class="actions">{buttons}</div></form></section>
-    <section class="card"><div class="card-head"><h2>Ethernet VPN</h2></div>
+    <section class="card"><div class="card-head"><h2>VPN sharing</h2></div>
     <form class="body" method="post" action="/admin/ethernet-vpn">
     <input type="hidden" name="csrf" value="{session['csrf']}">
     <strong>{html.escape(info['ethernet_vpn_status'])}</strong>
-    <p>Wi-Fi remains the kiosk connection. Internet only blocks private networks. Full access also allows the Miami and nearby Wi-Fi networks.</p>
-    <label>Wired device<select name="mode">{choices}</select></label>
+    <p>Internet only blocks private networks. Full access includes Miami and the local network.</p>
+    {sharing}
+    <label>Access<select name="mode">{choices}</select></label>
     <label class="check"><input type="checkbox" name="isolated">I’ll unplug Ethernet before enabling, then connect one device directly, never a router or switch.</label>
-    <div class="actions"><button type="submit"{" disabled" if not enabled and mode=="off" else ""}>Apply Ethernet mode</button></div>
+    <div class="actions"><button type="submit"{" disabled" if not (enabled or ap) and mode=="off" else ""}>Apply VPN sharing</button></div>
     </form></section>"""
 
 
@@ -969,7 +977,10 @@ class Handler(BaseHTTPRequestHandler):
                 message = tail_control["request"](STATE_DIR,action)
                 self.reply(200,"text/html; charset=utf-8",admin_page(load_config(),session,message))
             elif path == "/admin/ethernet-vpn":
-                message = port_control["request"](STATE_DIR,form.get("mode",""),form.get("isolated")=="on")
+                if form.get("radio","wired")!="wired" and form.get("mode")!="off":
+                    message=port_control["hotspot"](STATE_DIR,form.get("mode"),form.get("radio"),form.get("ssid"),form.get("password"))
+                else:
+                    message = port_control["request"](STATE_DIR,form.get("mode",""),form.get("isolated")=="on")
                 self.reply(200,"text/html; charset=utf-8",admin_page(load_config(), session, message))
             elif path == "/admin/remote":
                 save_remote(form)

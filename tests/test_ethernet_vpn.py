@@ -11,6 +11,77 @@ spec.loader.exec_module(port)
 
 
 class PortTests(unittest.TestCase):
+    def test_ap_selection_and_unplug(self):
+        available=[("builtin","wlan0"),("usb","wlx00112233")]
+        self.assertEqual(port.choose("auto",available),"wlx00112233")
+        self.assertEqual(port.choose("builtin",available),"wlan0")
+        self.assertEqual(port.choose("auto",available[:1]),"wlan0")
+        with self.assertRaises(ValueError):
+            port.choose("usb",available[:1])
+        with self.assertRaises(ValueError):
+            port.choose("auto",[])
+
+    def test_fail_closed_when_miami_route_lost(self):
+        import json
+        state=json.dumps(dict(BackendState="Running",ExitNodeStatus=dict(Online=True,TailscaleIPs=[port.EXIT])))
+        with patch.object(port,"run",side_effect=[state,"1.1.1.1 dev uplink"]):
+            with self.assertRaisesRegex(ValueError,"isolated Miami route"):
+                port.verify_route("172.31.250.10")
+
+    def test_ap_never_uses_wifi_as_uplink(self):
+        with patch.object(port,"run",return_value="1.1.1.1 dev wlan0 src 192.168.4.2"), patch.object(port,"verify_route") as verify:
+            with self.assertRaisesRegex(ValueError,"Waiting for Ethernet"):
+                port.ap_check("internet")
+            verify.assert_not_called()
+        with patch.object(port,"run",side_effect=["1.1.1.1 dev eth0","172.31.250.16/24"]):
+            with self.assertRaisesRegex(ValueError,"overlaps"):
+                port.ap_check("internet")
+        with patch.object(port,"run",side_effect=["1.1.1.1 dev eth0","192.168.4.2/24"]), patch.object(port,"verify_route") as verify:
+            self.assertEqual(str(port.ap_check("internet")),"192.168.4.0/24")
+            verify.assert_called_once_with("172.31.250.10")
+
+    def test_ap_isolation(self):
+        lan=port.network("full","192.168.4.2/24")
+        for mode in ("internet","full"):
+            rules=port.ap_rules(mode,lan,"wlan1")
+            self.assertIn('iifname "wlan1" drop',rules)
+            self.assertIn('meta nfproto != ipv4 drop',rules)
+            self.assertIn('ip saddr != 172.31.250.0/24 drop',rules)
+            self.assertIn('oifname "pitv-uplink" accept\n  drop',rules)
+            self.assertEqual('ip daddr 192.168.4.0/24 oifname "eth0" accept' in rules,mode=="full")
+        with self.assertRaises(ValueError):
+            port.ap_rules("internet",lan,'wlan0" accept')
+
+    def test_ap_config_roundtrip_and_secret_handling(self):
+        read_status=admin.status
+        with tempfile.TemporaryDirectory() as d,patch.object(admin,"status",return_value={"sharing_v":"1"}):
+            path=Path(d)/"ethernet-vpn-mode"
+            with patch.object(port,"MODE",path),patch.object(port,"RUN",Path(d)):
+                for name,pw in [("x\ny","fixture123"),("Home","short")]:
+                    with self.assertRaises(ValueError):
+                        admin.hotspot(Path(d),"internet","auto",name,pw)
+                admin.hotspot(Path(d),"internet","auto","Home","fixture123")
+                self.assertEqual(path.stat().st_mode&0o777,0o600)
+                self.assertNotIn("fixture123",path.read_text())
+                self.assertEqual(port.settings()[:3],("internet","auto","Home"))
+                report=Path(d)/"status.json"
+                with patch.object(port,"CAPABILITY",Path(d)/"marker"):
+                    port.report("internet",True,"ok")
+                    self.assertEqual(read_status(report)["sharing_v"],"pending")
+                    port.CAPABILITY.touch()
+                    port.report("internet",True,"ok")
+                self.assertNotIn(port.settings()[3],report.read_text())
+                self.assertEqual(read_status(report)["sharing_radio"],"auto")
+                admin.request(Path(d),"off",False)
+                self.assertEqual(port.settings(),("off",))
+
+    def test_wired_sharing_must_be_stopped_explicitly(self):
+        active=dict(sharing_v="1",sharing_radio="wired",ethernet_vpn="internet")
+        with patch.object(admin,"status",return_value=active),patch.object(admin,"save") as save:
+            with self.assertRaisesRegex(ValueError,"Turn off wired"):
+                admin.hotspot(Path("."),"internet","auto","Home","fixture123")
+            save.assert_not_called()
+
     def test_selected_exit_only(self):
         ip = "100.101.102.103"
         node = dict(Online=True,TailscaleIPs=[ip+"/32"])
@@ -27,6 +98,7 @@ class PortTests(unittest.TestCase):
         ns = runpy.run_path(str(Path(port.__file__).with_name("miami-exit.py")))
         fwd = ns["GUARD"].split("chain input")[0]
         self.assertIn("policy drop",fwd)
+        self.assertIn('ip saddr 172.31.250.0/24 oifname "tailscale0" accept',fwd)
         self.assertIn('iifname "uplink" ip saddr 172.31.249.2 oifname "tailscale0" accept',fwd)
         self.assertNotIn('iifname "uplink" oifname "uplink" accept',fwd)
 

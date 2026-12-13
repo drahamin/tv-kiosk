@@ -31,7 +31,7 @@ def online():
     if rows is None:
         raise RuntimeError("NetworkManager not ready")
     return any(row.startswith(("wifi:connected:", "ethernet:connected:"))
-               and row != "wifi:connected:" + AP for row in (rows or "").splitlines())
+               and row not in ("wifi:connected:" + AP,"wifi:connected:Pi TV Miami AP") for row in (rows or "").splitlines())
 
 
 def validate(fields):

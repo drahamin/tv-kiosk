@@ -1,9 +1,11 @@
-"""Optional, operator-provisioned single-client Ethernet gateway. Never runs at image install."""
+"""Opt-in Miami sharing: isolated wired client or Ethernet-backed Wi-Fi AP."""
 from pathlib import Path
 from contextlib import ExitStack
 import ipaddress
 import json
 import os
+import re
+import uuid
 import signal
 import stat
 import subprocess
@@ -11,6 +13,7 @@ import time
 
 MODE = Path("/home/kiosk/.config/tv-kiosk/ethernet-vpn-mode")
 RUN = Path("/run/pi-tv-port")
+CAPABILITY = Path("/run/pitv-exit/ap-v1")
 VPN = "pitv-uplink"
 NS = "pitv-exit"
 PEER = "172.31.249.6"
@@ -19,6 +22,7 @@ EXIT = "100.89.77.79"
 CLIENT = "172.31.249.2"
 PORT = "172.31.249.1"
 LINK = ipaddress.ip_network("172.31.249.0/30")
+AP = ipaddress.ip_network("172.31.250.0/24")
 MIAMI = ipaddress.ip_network("192.168.86.0/24")
 TABLE = "28419"
 PRIVATE = ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16")
@@ -80,20 +84,35 @@ def rules(mode, lan):
 }}"""
 
 
-def desired():
+def settings():
     try:
         with os.fdopen(os.open(MODE,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW),"rb") as f:
             if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-                return "off"
-            value = f.read(16).strip()
-        return {b"internet":"internet",b"full":"full"}.get(value,"off")
-    except OSError:
-        return "off"
+                return ("off",)
+            value = f.read(512).strip()
+        if value.startswith(b"{"):
+            cfg=json.loads(value)
+            mode,radio,ssid,key=(cfg[k] for k in ("mode","radio","ssid","key"))
+            if (mode in ("internet","full") and radio in ("usb","builtin","auto")
+                    and re.fullmatch(r"[A-Za-z0-9_.-][A-Za-z0-9_. -]{0,31}",ssid)
+                    and ssid==ssid.strip() and re.fullmatch("[a-f0-9]{64}",key)):
+                return mode,radio,ssid,key
+        return ({b"internet":"internet",b"full":"full"}.get(value,"off"),)
+    except (OSError,KeyError,TypeError,ValueError):
+        return ("off",)
+
+
+def desired():
+    return settings()[0]
 
 
 def report(mode, ready, message):
     tmp = RUN/"next"
-    tmp.write_text(json.dumps(dict(mode=mode,ready=ready,message=message)))
+    cfg=settings()
+    result=dict(mode=mode,ready=ready,message=message)
+    if CAPABILITY.exists():
+        result.update(radio=cfg[1] if len(cfg)>1 else "wired",ssid=cfg[2] if len(cfg)>1 else "Home")
+    tmp.write_text(json.dumps(result))
     tmp.replace(RUN/"status.json")
 
 
@@ -114,14 +133,18 @@ def check(mode):
     if "dev wlan0" not in run("ip","-4","route","get","1.1.1.1").splitlines()[0].split(" src ")[0]:
         raise ValueError("Wi-Fi is not the default uplink")
     lan = network(mode,run("nmcli","-g","IP4.ADDRESS","dev","show","wlan0").splitlines()[0])
+    verify_route(CLIENT)
+    return lan
+
+
+def verify_route(source):
     expected = EXIT
     state = json.loads(run("ip","netns","exec",NS,"/usr/local/lib/pi-tv-port/tailscale",
                            "--socket=/run/pitv-exit/tailscaled.sock","status","--json"))
     verify_exit(state,expected)
-    route = run("ip","-n",NS,"-4","route","get","1.1.1.1","from",CLIENT,"iif","uplink")
+    route = run("ip","-n",NS,"-4","route","get","1.1.1.1","from",source,"iif","uplink")
     if "dev tailscale0 " not in route+" ":
         raise ValueError("Waiting for isolated Miami route")
-    return lan
 
 
 def preflight():
@@ -165,6 +188,8 @@ def serve(mode, lan):
         stack.callback(run,"nft","delete","table","inet","pitv_port")
         pair("nmcli dev set eth0 managed no","nmcli dev set eth0 managed yes")
         run("ip","link","set","eth0","up")
+        if CAPABILITY.exists():
+            allow_interface(stack,"wired","eth0")
         pair(f"ip addr add {PORT}/30 dev eth0",f"ip addr del {PORT}/30 dev eth0")
         def route(dest):
             pair(f"ip -4 route add table {TABLE} {dest}",f"ip -4 route del table {TABLE} {dest}")
@@ -181,24 +206,191 @@ def serve(mode, lan):
             f"--dhcp-option=3,{PORT}","--dhcp-option=6,1.1.1.1,1.0.0.1",
             "--dhcp-leasefile=/run/pi-tv-port/leases","--no-hosts","--no-resolv"])
         stack.callback(stop,child)
-        while desired()==mode:
+        while settings()==(mode,):
             time.sleep(3)
             if child.poll() is not None or check(mode)!=lan:
                 raise ValueError("Network changed or DHCP stopped; unplug Ethernet to retry")
             report(mode,True,"Sharing via Miami · one direct client only")
 
 
+def allow_interface(stack,group,dev):
+    args=("element","inet","pitv_transit",group,'{ "'+dev+'" }')
+    run("nft","add",*args)
+    stack.callback(run,"nft","delete",*args,check=False)
+
+
+def radios():
+    for path in sorted(Path("/sys/class/net").iterdir()):
+        if not (path/"phy80211").exists() or not re.fullmatch("[A-Za-z0-9_-]{1,15}",path.name):
+            continue
+        usb=any(p.name.startswith("usb") for p in (path/"device").resolve().parents)
+        if not usb and path.name!="wlan0":
+            continue
+        if run("nmcli","-g","WIFI-PROPERTIES.AP","dev","show",path.name,check=False)=="yes":
+            yield ("usb" if usb else "builtin"),path.name
+
+
+def choose(radio,available):
+    for kind in (("usb","builtin") if radio=="auto" else (radio,)):
+        for role,dev in available:
+            if kind==role:
+                return dev
+    raise ValueError("No compatible AP radio · check adapter, driver and Wi-Fi settings")
+
+
+def ap_check(mode):
+    if "dev eth0 " not in run("ip","-4","route","get","1.1.1.1")+" ":
+        raise ValueError("Waiting for Ethernet internet · Wi-Fi left unchanged")
+    lan=network(mode,run("nmcli","-g","IP4.ADDRESS","dev","show","eth0").splitlines()[0])
+    if lan.overlaps(AP):
+        raise ValueError("Hotspot subnet overlaps Ethernet")
+    verify_route("172.31.250.10")
+    return lan
+
+
+def ap_rules(mode,lan,dev):
+    if mode not in ("internet","full") or not re.fullmatch("[A-Za-z0-9_-]{1,15}",dev):
+        raise ValueError("Invalid sharing mode or radio")
+    allowed=f'ip daddr {MIAMI} oifname "{VPN}" accept\n  ip daddr {lan} oifname "eth0" accept' if mode=="full" else ""
+    return f"""table inet pitv_port {{
+ chain input {{
+  type filter hook input priority -20; policy accept;
+  iifname "{dev}" meta nfproto ipv4 udp sport 68 udp dport 67 accept
+  iifname "{dev}" drop
+ }}
+ chain forward {{
+  type filter hook forward priority -20; policy accept;
+  iifname "{dev}" jump clients
+  oifname "{dev}" ip daddr {AP} ct state established,related accept
+  oifname "{dev}" drop
+ }}
+ chain clients {{
+  meta nfproto != ipv4 drop
+  ip saddr != {AP} drop
+  {allowed}
+  ip daddr {{ {BLOCK} }} drop
+  oifname "{VPN}" accept
+  drop
+ }}
+ chain nat {{
+  type nat hook postrouting priority srcnat; policy accept;
+  iifname "{dev}" oifname "eth0" ip saddr {AP} masquerade
+ }}
+}}"""
+
+
+def activate(stack,dev,ssid,key):
+    # Load a non-autoconnecting profile from RAM. Never pass secrets via argv.
+    ident=str(uuid.uuid4())
+    profile=Path("/run/NetworkManager/system-connections")/("pitv-"+ident+".nmconnection")
+    profile.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+    with os.fdopen(os.open(profile,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"w") as f:
+        stack.callback(profile.unlink,missing_ok=True)
+        f.write(f"""[connection]
+id=Pi TV Miami AP
+uuid={ident}
+interface-name={dev}
+type=wifi
+autoconnect=false
+[wifi]
+mode=ap
+band=bg
+ssid={ssid}
+ap-isolation=1
+[wifi-security]
+key-mgmt=wpa-psk
+proto=rsn;
+psk={key}
+[ipv4]
+method=manual
+address1=172.31.250.1/24
+never-default=true
+[ipv6]
+method=disabled
+""")
+    stack.callback(run,"nmcli","connection","delete","uuid",ident,check=False)
+    run("nmcli","connection","load",str(profile))
+    run("nmcli","-w","8","connection","up","uuid",ident,"ifname",dev)
+    return ident
+
+
+def hotspot(cfg):
+    if not CAPABILITY.exists():
+        raise ValueError("Restart kiosk to load hotspot support")
+    if "dev eth0 " not in run("ip","-4","route","get","1.1.1.1")+" ":
+        raise ValueError("Waiting for Ethernet internet · Wi-Fi left unchanged")
+    # Ethernet may have been plugged in after the isolated exit started.
+    # Restore the previous forwarding setting on cancellation or failure.
+    with ExitStack() as uplink:
+        change(uplink,"eth0","forwarding","1")
+        serve_hotspot(cfg)
+
+
+def serve_hotspot(cfg):
+    mode,radio,ssid,key=cfg
+    lan=ap_check(mode)
+    dev=choose(radio,list(radios()))
+    previous=run("nmcli","-g","GENERAL.CON-UUID","dev","show",dev)
+    if previous not in ("","--") and run("nmcli","-g","802-11-wireless.mode","con","show","uuid",previous)!="infrastructure":
+        raise ValueError("Radio in use by another hotspot")
+    if (Path("/proc/sys/net/ipv4/ip_forward").read_text().strip()!="0"
+            or run("ip","-4","route","show","exact",str(AP)) or TABLE in run("ip","-4","rule","show")
+            or "table inet pitv_port" in run("nft","list","tables")
+            or "table "+TABLE in run("ip","-4","route","show","table","all")):
+        raise ValueError("Hotspot routing resources in use")
+    config=ap_rules(mode,lan,dev)+"\n"
+    run("nft","-c","-f","-",data=config)
+    with ExitStack() as stack:
+        if previous not in ("","--"):
+            stack.callback(run,"nmcli","-w","8","connection","up","uuid",previous,"ifname",dev,check=False)
+        run("nft","-f","-",data=config)
+        stack.callback(run,"nft","delete","table","inet","pitv_port")
+        def add(item,*args):
+            run("ip","-4",item,"add",*args)
+            stack.callback(run,"ip","-4",item,"del",*args,check=False)
+        add("route","table",TABLE,"default","via",PEER,"dev",VPN)
+        if mode=="full":
+            add("route","table",TABLE,str(lan),"dev","eth0","scope","link")
+        add("rule","pref",TABLE,"iif",dev,"lookup",TABLE)
+        change(stack,VPN,"rp_filter","2")
+        ident=activate(stack,dev,ssid,key)
+        if ap_check(mode)!=lan:
+            raise ValueError("Ethernet changed")
+        allow_interface(stack,"radios",dev)
+        change(stack,dev,"forwarding","1")
+        child=subprocess.Popen(["/usr/sbin/dnsmasq","--keep-in-foreground","--conf-file=/dev/null",
+            "--interface="+dev,"--bind-interfaces","--port=0","--dhcp-range=172.31.250.10,172.31.250.99,255.255.255.0,5m",
+            "--dhcp-option=3,172.31.250.1","--dhcp-option=6,1.1.1.1,1.0.0.1",
+            "--dhcp-leasefile=/run/pi-tv-port/ap-leases","--no-hosts","--no-resolv"])
+        stack.callback(stop,child)
+        while settings()==cfg:
+            if child.poll() is not None or run("nmcli","-g","GENERAL.CON-UUID","dev","show",dev)!=ident:
+                raise ValueError("Hotspot stopped · rechecking radio")
+            if ap_check(mode)!=lan or (radio=="auto" and choose(radio,list(radios()))!=dev):
+                return
+            report(mode,True,"Ethernet → "+dev+" hotspot · Miami VPN")
+            time.sleep(5)
+
+
 def main():
+    os.environ["LC_ALL"]="C"
     signal.signal(signal.SIGTERM,lambda *_: exit_service())
     while True:
-        mode = desired()
+        cfg=settings()
+        mode=cfg[0]
         try:
-            lan = check(mode)
-            preflight()
-            if mode == "off":
-                report(mode,True,"Ready · unplug Ethernet before enabling")
+            if len(cfg)>1:
+                hotspot(cfg)
+            elif mode=="off" and "dev eth0 " in run("ip","-4","route","get","1.1.1.1")+" ":
+                available=sorted({kind for kind,_ in radios()})
+                report(mode,False,"Ethernet uplink · AP radios: "+(", ".join(available) or "none detected"))
             else:
-                serve(mode,lan)
+                lan = check(mode)
+                preflight()
+                if mode == "off":
+                    report(mode,True,"Ready · unplug Ethernet before enabling")
+                else:
+                    serve(mode,lan)
         except (OSError,subprocess.SubprocessError,IndexError,TypeError,ValueError) as exc:
             report(mode,False,str(exc)[:120] if type(exc) is ValueError else "Waiting for isolated Tailscale service")
         time.sleep(5)

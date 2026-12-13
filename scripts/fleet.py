@@ -244,6 +244,10 @@ def apply(job, attachments=None):
             return "No pending login · enable or reconnect Tailscale first"
         attachments["attachment"] = envelope.seal(link[1],url.encode())
         return "Tailscale sign-in ready"
+    ap = re.fullmatch(r"hotspot:([A-Za-z0-9+/=]{20,1600}):[a-f0-9]{32}",job)
+    if ap:
+        cfg=json.loads(envelope.unseal(STATE,ap[1]))
+        return ethernet_vpn.hotspot(STATE,cfg["mode"],cfg["radio"],cfg["ssid"],cfg["password"])
     vpn = re.fullmatch(r"ethernet-vpn:(off|internet|full):[a-f0-9]{32}",job)
     if vpn:
         return ethernet_vpn.request(STATE,vpn[1],True)
