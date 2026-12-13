@@ -305,6 +305,15 @@ if [ "${KIOSK_VARIANT:-auto}" = mom ]; then
   if [ -s /etc/tv-kiosk/display.crt ] && [ -s /etc/tv-kiosk/display.key ] &&
      [ ! -L /etc/tv-kiosk/display.key ] && stat -c '%u:%g:%a' /etc/tv-kiosk/display.key | grep -Eq '^0:0:(400|600)$'; then
     mtls=/etc/nginx/conf.d/tv-kiosk-mtls.conf
+    # Migrate only our exact previous template, preserving local customizations.
+    if [ -f "$mtls" ] && [ ! -L "$mtls" ] &&
+       sed '/proxy_ssl_verify_depth 4;/d' "$APP_DIR/config/tv-kiosk-mtls.conf" | cmp -s - "$mtls"; then
+      cp -p "$mtls" "$mtls.before-depth"
+      install -m 0644 "$APP_DIR/config/tv-kiosk-mtls.conf" "$mtls"
+      if ! nginx -t || ! systemctl reload nginx.service; then
+        mv "$mtls.before-depth" "$mtls"
+      fi
+    fi
     if [ ! -e "$mtls" ]; then
       install -m 0644 "$APP_DIR/config/tv-kiosk-mtls.conf" "$mtls"
       if nginx -t; then

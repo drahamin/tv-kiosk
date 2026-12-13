@@ -9,6 +9,19 @@ from urllib.parse import urlparse
 LOCAL = {"miami": "http://192.168.86.10:8106/", "baiamonte": "http://192.168.0.10:8101/"}
 MTLS = {"miami": "http://127.0.0.1:18206/", "baiamonte": "http://127.0.0.1:18201/"}
 EDGE = {"miami": "http://127.0.0.1:18106/", "baiamonte": "http://127.0.0.1:18101/"}
+EXTRA = {
+    "airport": ("Airport TV", "http://192.168.86.155:8999/tv", "Rahamin ADS-B · Airport TV"),
+    "baiamonte_ais": ("Baiamonte AIS", "http://192.168.0.10:8999/tv", "Baiamonte AIS · TV Map"),
+    "adsb": ("Rahamin ADS-B TV", "http://192.168.86.155:8998/tv", "Rahamin ADS-B · TV Map"),
+    "ais": ("AIS TV", "http://192.168.86.196:8999/tv?area=miami", "Rahamin AIS · TV Map"),
+}
+LOCAL.update({key:value[1] for key,value in EXTRA.items()})
+EDGE.update(airport="http://127.0.0.1:18999/tv", adsb="http://127.0.0.1:18998/tv",
+            ais="http://127.0.0.1:18199/tv?area=miami")
+
+
+def routes(site):
+    return [mapping[site] for mapping in (LOCAL, EDGE, MTLS) if site in mapping]
 
 
 @contextmanager
@@ -66,7 +79,9 @@ def normalize(raw):
         raise ValueError("Two HDMI settings required")
     for output in outputs:
         if not isinstance(output, dict) or output.get("primary") not in LOCAL:
-            raise ValueError("Choose Miami or Baiamonte")
+            raise ValueError("Choose a supported dashboard")
+        for key in EXTRA:
+            output[key] = LOCAL[key]
         for name in LOCAL:
             url = output.get(name)
             if not isinstance(url, str) or not url or any(c.isspace() for c in url):
@@ -76,6 +91,6 @@ def normalize(raw):
                 raise ValueError("Invalid dashboard address")
     first, second = outputs
     key = first["primary"]
-    data["pages"] = [dict(name=key.title(), url=first[key], enabled=True)]
+    data["pages"] = [dict(name=EXTRA[key][0] if key in EXTRA else key.title(), url=first[key], enabled=True)]
     data["secondary_display_url"] = second[second["primary"]]
     return data

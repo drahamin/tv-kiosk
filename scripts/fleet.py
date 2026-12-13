@@ -59,7 +59,9 @@ def mom_route(site):
     markers = ((b"<title>miami shores live</title>",) if site == "miami" else
                (b'name="baiamonte-version"', b'content="baiamonte live"'))
     opener = build_opener(ProxyHandler({}), Direct())
-    for url in (sites.LOCAL[site], sites.EDGE[site], sites.MTLS[site]):
+    if site in sites.EXTRA:
+        markers = (("<title>" + sites.EXTRA[site][2] + "</title>").encode().lower(),)
+    for url in sites.routes(site):
         try:
             with opener.open(url, timeout=2) as response:
                 head = response.read(8192).lower()
@@ -130,7 +132,7 @@ def report():
     installed = int((ROOT/".git/logs/HEAD").stat().st_mtime) if (ROOT/".git/logs/HEAD").exists() else 0
     modes = {} if os.getenv("KIOSK_HARDWARE_PROFILE") == "zero" else {
         key:raw.get(key,"auto") for key in ("resolution1","resolution2")}
-    return dict(**modes, name=socket.gethostname(), version=version, checked=checked, updated=installed,
+    return dict(**modes, extra_sites="v1", name=socket.gethostname(), version=version, checked=checked, updated=installed,
         model=read("/proc/device-tree/model"), disk=f"{shutil.disk_usage('/').free//1048576} MB free",
         ram=f"{int(mem[1])//1024} MB available" if mem else "", uptime=read("/proc/uptime").split(".")[0]+" s",
         temp=f"{int(temp)/1000:.1f} °C" if temp.isdigit() else "",
@@ -209,7 +211,7 @@ def apply(job, attachments=None):
         content = diagnostics() if kind=="logs" else preview(int(kind[-1]))
         attachments["attachment"] = envelope.seal(payload,content)
         return "Diagnostics received" if kind=="logs" else "HDMI "+kind[-1]+" preview received"
-    if not re.fullmatch(r"(update|restart|reboot|shutdown|start-display|stop-display|display:[12]:(miami|baiamonte):[0-9]{2,3}):[0-9a-f]{32}",job):
+    if not re.fullmatch(r"(update|restart|reboot|shutdown|start-display|stop-display|display:[12]:(miami|baiamonte|airport|baiamonte_ais|adsb|ais):[0-9]{2,3}):[0-9a-f]{32}",job):
         raise ValueError("Unknown action")
     action = job.split(":")[0]
     if action in ("update","reboot","shutdown","start-display","stop-display"):

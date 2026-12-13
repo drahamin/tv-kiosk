@@ -11,6 +11,26 @@ spec.loader.exec_module(agent)
 
 
 class Routes(unittest.TestCase):
+    def test_extra_sites_are_opt_in_and_preserve_other_output(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(agent,"STATE",Path(tmp)):
+            path = Path(tmp)/"kiosk.json"
+            initial = dict(pages=[dict(url=agent.sites.LOCAL["miami"])],
+                           secondary_display_enabled=True, resolution1="1080p")
+            agent.sites.store(path, initial)
+            self.assertEqual([o["primary"] for o in agent.sites.normalize(initial)["outputs"]],
+                             ["miami","baiamonte"])
+            for port in (1,2):
+                for site in ("airport","baiamonte_ais","adsb","ais"):
+                    agent.sites.store(path,initial)
+                    agent.apply(f"display:{port}:{site}:100:"+"1"*32)
+                    cfg = agent.json.loads(path.read_text())
+                    self.assertEqual(cfg["resolution1"],"1080p")
+                    self.assertEqual(cfg["outputs"][2-port]["primary"], "miami" if port==2 else "baiamonte")
+                    self.assertEqual(cfg["pages"][0]["url"] if port==1 else cfg["secondary_display_url"],
+                                     agent.sites.EXTRA[site][1])
+            self.assertEqual(len(agent.sites.routes("baiamonte_ais")),1)
+            self.assertIn("area=miami",agent.sites.routes("ais")[1])
+
     def test_resolution_is_independent_from_migration(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(agent,"STATE",Path(tmp)):
             path = Path(tmp)/"kiosk.json"

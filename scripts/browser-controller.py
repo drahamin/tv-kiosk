@@ -366,11 +366,14 @@ def tv_available(url, site):
     parsed = urlparse(url)
     conn = HTTPConnection(parsed.hostname, parsed.port, timeout=2)
     try:
-        conn.request("GET", "/", headers={"Accept": "text/html"})
+        path = (parsed.path or "/") + ("?" + parsed.query if parsed.query else "")
+        conn.request("GET", path, headers={"Accept": "text/html"})
         with conn.getresponse() as response:
             if response.status != 200:
                 return False
             head = response.read(4096)
+            if site in sites.EXTRA:
+                return ("<title>" + sites.EXTRA[site][2] + "</title>").encode() in head
             if site == "miami":
                 return b"<title>Miami Shores Live</title>" in head
             return b'name="baiamonte-version"' in head and b'content="Baiamonte Live"' in head
@@ -384,7 +387,7 @@ route_cache = {}
 
 
 def preferred_route(site):
-    local, edge = sites.LOCAL[site], sites.EDGE[site]
+    local = sites.LOCAL[site]
     now = time.monotonic()
     expires, previous = route_cache.get(site, (float("-inf"), local))
     if now < expires:
@@ -392,7 +395,7 @@ def preferred_route(site):
     local_ok = baiamonte_lan_route.available() if site == "baiamonte" else tv_available(local, site)
     chosen = local if local_ok else previous
     if not local_ok:
-        for backup in (edge, sites.MTLS[site]):
+        for backup in sites.routes(site)[1:]:
             if tv_available(backup, site):
                 chosen = backup
                 break
