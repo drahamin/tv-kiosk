@@ -149,6 +149,26 @@ def apply(job):
     return f"Saved HDMI {port}: {site.title()} {zoom}%"
 
 
+def installed_access(path):
+    """Existing units may receive a private reporting file over maintenance SSH."""
+    try:
+        with path.open("rb") as stream:
+            stat = os.fstat(stream.fileno())
+            if stat.st_uid != os.getuid() or stat.st_mode & 0o077 or stat.st_size > 600:
+                return "", ""
+            pairs = dict(line.split("=",1) for line in stream.read(601).decode("ascii").splitlines())
+        fields = ("KIOSK_FLEET_ACCESS_ID", "KIOSK_FLEET_ACCESS_SECRET")
+        if set(pairs) == set(fields) and all(re.fullmatch(r"[A-Za-z0-9._-]{8,256}",v) for v in pairs.values()):
+            return tuple(pairs[k] for k in fields)
+    except (OSError,ValueError):
+        pass
+    return "", ""
+
+
+if not ACCESS_ID and not ACCESS_SECRET:
+    ACCESS_ID, ACCESS_SECRET = installed_access(STATE/"fleet-reporting.env")
+
+
 def reporting_routes():
     yield LOCAL
     origin = os.environ.get("KIOSK_FLEET_ORIGIN", "https://kiosk-checkin.rhmproxy.com").strip().rstrip("/")

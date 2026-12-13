@@ -11,6 +11,19 @@ spec.loader.exec_module(agent)
 
 
 class Routes(unittest.TestCase):
+    def test_private_existing_unit_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"fleet-reporting.env"
+            path.write_text("KIOSK_FLEET_ACCESS_ID=fixture.id\nKIOSK_FLEET_ACCESS_SECRET=fixture-secret\n")
+            path.chmod(0o600)
+            self.assertEqual(agent.installed_access(path),("fixture.id","fixture-secret"))
+            path.chmod(0o644)
+            self.assertEqual(agent.installed_access(path),("",""))
+            path.chmod(0o600)
+            with path.open("a") as f:
+                f.write("KIOSK_FLEET_ORIGIN=https://example.com\n")
+            self.assertEqual(agent.installed_access(path),("",""))
+
     def test_dual_routes_independent_and_return_to_lan(self):
         spec = importlib.util.spec_from_file_location("browser_routes", Path(__file__).resolve().parents[1]/"scripts/browser-controller.py")
         browser = importlib.util.module_from_spec(spec)
