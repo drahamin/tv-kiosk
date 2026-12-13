@@ -76,8 +76,11 @@ def mom_route(site):
 
 
 def mom_layout(cfg, *, initial=False, existing=""):
-    names = [sites.PAIR[0] if output["primary"] == sites.COMBINED else output["primary"] for output in cfg["outputs"]]
-    routes = {site: mom_route(site) for site in set(names)}
+    names = [output["primary"] for output in cfg["outputs"]]
+    # CombinedRotation validates both dashboards and retries them independently.
+    # Its launch URL is a placeholder, not a prerequisite for a config write.
+    routes = {site: sites.LOCAL[sites.PAIR[0]] if site == sites.COMBINED else mom_route(site)
+              for site in set(names)}
     if initial and not routes[names[0]]:
         # Preserve a previously configured single dashboard without depending
         # on the current HTML title or replacing an arbitrary legacy playlist.
@@ -109,7 +112,13 @@ def migrate_mom():
         cfg = sites.normalize(cfg)
     enabled = [p for p in raw.get("pages",[]) if p.get("enabled",True)]
     existing = enabled[0].get("url","") if len(enabled)==1 else ""
-    ready = mom_layout(cfg, initial=not raw.get("mom_single_sites"), existing=existing)
+    try:
+        ready = mom_layout(cfg, initial=not raw.get("mom_single_sites"), existing=existing)
+    except ValueError:
+        if raw.get("mom_single_sites") and any(o["primary"] == sites.COMBINED for o in cfg["outputs"]):
+            # Keep the last route of the single-site output and retry next check-in.
+            return
+        raise
     if ready != raw:
         with sites.lock(path):
             if json.loads(path.read_text()) == raw:
@@ -306,7 +315,14 @@ def apply(job, attachments=None):
         cfg["zoom_percent" if port == "1" else "secondary_zoom_percent"] = int(zoom)
         cfg = sites.normalize(cfg)
         if os.getenv("KIOSK_FLEET_VARIANT") == "mom":
-            cfg = mom_layout(cfg)
+            if site == sites.COMBINED and raw.get("mom_single_sites"):
+                # Preserve the untouched HDMI even if its dashboard is offline.
+                if port == "1":
+                    cfg["secondary_display_url"] = raw.get("secondary_display_url", cfg["secondary_display_url"])
+                else:
+                    cfg["pages"][0]["url"] = raw["pages"][0]["url"]
+            else:
+                cfg = mom_layout(cfg)
         sites.backup(path, raw)
         sites.store(path, cfg)
     return f"Saved HDMI {port}: {sites.label(site)} {zoom}%"

@@ -11,6 +11,25 @@ spec.loader.exec_module(agent)
 
 
 class Routes(unittest.TestCase):
+    def test_mom_combined_save_during_outage_preserves_other_port(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(agent,"STATE",Path(tmp)), \
+                patch.dict(os.environ,KIOSK_FLEET_VARIANT="mom"), patch.object(agent,"mom_route",return_value=None):
+            path = Path(tmp)/"kiosk.json"
+            sites = agent.sites
+            for port in (1,2):
+                cfg = sites.normalize(dict(outputs=[dict(sites.LOCAL, primary=s) for s in ("miami","baiamonte")],
+                                           secondary_display_enabled=True, mom_single_sites=True))
+                cfg["pages"][0]["url"] = sites.EDGE["miami"]
+                cfg["secondary_display_url"] = sites.MTLS["baiamonte"]
+                agent.sites.store(path,cfg)
+                self.assertIn("Baiamonte/Miami",agent.apply(f"display:{port}:baiamonte_miami:100:"+"a"*32))
+                agent.migrate_mom()
+                saved = agent.json.loads(path.read_text())
+                self.assertEqual(saved["outputs"][port-1]["primary"],sites.COMBINED)
+                self.assertEqual(saved["outputs"][2-port],cfg["outputs"][2-port])
+                self.assertEqual(saved["secondary_display_url"] if port==1 else saved["pages"][0]["url"],
+                                 sites.MTLS["baiamonte"] if port==1 else sites.EDGE["miami"])
+
     def test_migration_from_two_site_build_does_not_invalidate_own_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(agent,"STATE",Path(tmp)), \
                 patch.object(agent,"mom_route",side_effect=agent.sites.EDGE.get):
