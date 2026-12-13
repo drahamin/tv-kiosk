@@ -19,6 +19,9 @@ from urllib.parse import quote, urlparse
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
+import sys
+sys.path.insert(0, str(ROOT / "app"))
+import sites
 STATE_DIR = Path(os.environ.get("KIOSK_STATE_DIR", Path.home() / ".config" / "tv-kiosk"))
 CONFIG_PATH = Path(os.environ.get("KIOSK_CONFIG", STATE_DIR / "kiosk.json"))
 DEFAULT_CONFIG = ROOT / "config" / "kiosk.json"
@@ -358,8 +361,49 @@ def baiamonte_managed_lan_url(url):
     return parsed._replace(netloc=lan, path=parsed.path or "/").geturl()
 
 
+def tv_available(url, site):
+    parsed = urlparse(url)
+    conn = HTTPConnection(parsed.hostname, parsed.port, timeout=2)
+    try:
+        conn.request("GET", "/", headers={"Accept": "text/html"})
+        with conn.getresponse() as response:
+            if response.status != 200:
+                return False
+            head = response.read(4096)
+            if site == "miami":
+                return b"<title>Miami Shores Live</title>" in head
+            return b'name="baiamonte-version"' in head and b'content="Baiamonte Live"' in head
+    except (OSError, HTTPException):
+        return False
+    finally:
+        conn.close()
+
+
+route_cache = {}
+
+
+def preferred_route(site):
+    local, edge = sites.LOCAL[site], sites.EDGE[site]
+    now = time.monotonic()
+    expires, previous = route_cache.get(site, (float("-inf"), local))
+    if now < expires:
+        return previous
+    local_ok = baiamonte_lan_route.available() if site == "baiamonte" else tv_available(local, site)
+    chosen = local if local_ok else previous
+    if not local_ok:
+        for backup in (edge, sites.MTLS[site]):
+            if tv_available(backup, site):
+                chosen = backup
+                break
+    route_cache[site] = (now + BAIAMONTE_ROUTE_PROBE_SECONDS, chosen)
+    return chosen
+
+
 def resolved_dashboard_url(url):
     """Resolve the managed Baiamonte edge page and the legacy VPN origin."""
+    for site, local in sites.LOCAL.items():
+        if url.rstrip("/") == local.rstrip("/"):
+            return preferred_route(site)
     if KIOSK_VARIANT != "baiamonte":
         return url
     try:
@@ -382,7 +426,8 @@ def resolved_dashboard_url(url):
 def resolved_config(config):
     result = {**config}
     result["pages"] = [{**page, "url": resolved_dashboard_url(page["url"])} for page in config["pages"]]
-    result["secondary_display_url"] = resolved_dashboard_url(config.get("secondary_display_url", ""))
+    if config.get("secondary_display_enabled"):
+        result["secondary_display_url"] = resolved_dashboard_url(config.get("secondary_display_url", ""))
     return result
 
 
@@ -1151,7 +1196,7 @@ def supervise():
         process = None
         secondary_process = None
         secondary_tab_id = None
-        secondary_url = resolved_dashboard_url(launch_config.get("secondary_display_url", "http://192.168.0.10:8123"))
+        secondary_url = resolved_dashboard_url(launch_config["secondary_display_url"]) if dual else ""
         secondary_waiting = False
         if dual:
             if mom_hotplug is not None:
@@ -1253,6 +1298,10 @@ def supervise():
                     print("Both Mom HDMI inputs are ready; reloading the dual layout", flush=True)
                     mom_dual_failed = False
                     break
+                if dual and config["secondary_display_url"] != secondary_url:
+                    secondary_url = config["secondary_display_url"]
+                    secondary_waiting = True
+                    next_secondary_retry = 0
                 new_fingerprint = json.dumps(config, sort_keys=True)
                 if new_fingerprint != fingerprint:
                     configure_audio(config)

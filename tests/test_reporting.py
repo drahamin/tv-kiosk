@@ -11,6 +11,21 @@ spec.loader.exec_module(agent)
 
 
 class Routes(unittest.TestCase):
+    def test_dual_routes_independent_and_return_to_lan(self):
+        spec = importlib.util.spec_from_file_location("browser_routes", Path(__file__).resolve().parents[1]/"scripts/browser-controller.py")
+        browser = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(browser)
+        local, edge = agent.sites.LOCAL, agent.sites.EDGE
+        config = dict(pages=[dict(url=local["miami"])], secondary_display_enabled=True,
+                      secondary_display_url=local["baiamonte"])
+        with patch.object(browser.time,"monotonic",side_effect=[1,1,21,21,41,41]), \
+             patch.object(browser.baiamonte_lan_route,"available",side_effect=[True,False,True]), \
+             patch.object(browser,"tv_available",side_effect=[False,True,True,True,True]):
+            for primary, secondary in [(edge,local),(local,edge),(local,local)]:
+                result = browser.resolved_config(config)
+                self.assertEqual(result["pages"][0]["url"],primary["miami"])
+                self.assertEqual(result["secondary_display_url"],secondary["baiamonte"])
+
     def test_mom_migration_retries_and_preserves_manual_switch(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(agent,"STATE",Path(tmp)), \
                 patch.dict(os.environ,KIOSK_FLEET_VARIANT="mom"), patch.object(agent,"mom_route") as route:

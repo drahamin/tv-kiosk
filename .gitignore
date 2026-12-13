@@ -1,5 +1,6 @@
 dist/
 image/config.local.env
+image/fleet-reporting.local.env
 image/kiosk_admin_ed25519
 image/kiosk_admin_ed25519.pub
 image/*.ovpn

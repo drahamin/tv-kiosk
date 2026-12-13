@@ -235,9 +235,17 @@ KbdInteractiveAuthentication no
 PubkeyAuthentication yes
 EOF
 
+if [[ -z "${KIOSK_REPORTING_ENV_FILE:-}" && -s "$ROOT_DIR/image/fleet-reporting.local.env" ]]; then
+  KIOSK_REPORTING_ENV_FILE="$ROOT_DIR/image/fleet-reporting.local.env"
+fi
 : "${KIOSK_REPORTING_ENV_FILE:=}"
 if [[ -n "$KIOSK_REPORTING_ENV_FILE" ]]; then
-  # Per-device root-only Cloudflare credentials; never shared in the repository.
+  # Reporting only. Each device generates its own signing key at first check-in.
+  for field in KIOSK_FLEET_ACCESS_ID KIOSK_FLEET_ACCESS_SECRET; do
+    grep -Eq "^${field}=[A-Za-z0-9._-]{8,256}$" "$KIOSK_REPORTING_ENV_FILE" || {
+      echo "Invalid reporting configuration: $field" >&2; exit 1;
+    }
+  done
   [[ -s "$KIOSK_REPORTING_ENV_FILE" ]] || { echo "Missing reporting configuration" >&2; exit 1; }
   install -d -m 0755 "$WORK_DIR/root/etc/tv-kiosk"
   install -o root -g root -m 0600 "$KIOSK_REPORTING_ENV_FILE" "$WORK_DIR/root/etc/tv-kiosk/fleet-reporting.env"
