@@ -233,6 +233,12 @@ def main():
     ack = STATE/"fleet-result.json"
     info = {**report(), **json.loads(read(ack,"{}"))}
     job = check_in(info, key)
+    if os.environ.get("RUNTIME_DIRECTORY") == "/run/tv-kiosk-reporting":
+        try:
+            sites.store(Path("/run/tv-kiosk-reporting/last.json"),
+                        dict(route=info["route"], at=int(time.time())))
+        except (OSError, KeyError):
+            pass
     if job and job != info.get("ack"):
         try:
             result = apply(job)

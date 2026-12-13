@@ -546,6 +546,16 @@ def stat_card(label, value, key=""):
 
 
 def admin_page(config, session, message="", error=False, snapshot=None):
+    checkin = "Waiting for first check-in"
+    try:
+        last = json.loads(Path("/run/tv-kiosk-reporting/last.json").read_text())
+        route = last["route"]
+        stamp = int(last["at"])
+        if route in ("Cloudflare", "LAN"):
+            age = max(0, int(time.time()) - stamp)
+            checkin = ("● Reporting" if age < 180 else "Last contact") + " via " + route + " · " + time.strftime("%b %d, %H:%M %Z", time.localtime(stamp))
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        pass
     snapshot = snapshot or system_snapshot()
     net = network_configuration()
     notice = f'<div class="flash{" error" if error else ""}">{html.escape(message)}</div>' if message else ""
@@ -593,6 +603,7 @@ def admin_page(config, session, message="", error=False, snapshot=None):
 <section class="card"><div class="card-head"><span class="eyebrow">DISPLAY DIAGNOSTICS</span><h2>HDMI &amp; Remote</h2></div><div class="body"><div class="stats">{hdmi_status}</div><p class="note">On compatible Samsung remotes: Red opens kiosk Home, Green opens Update &amp; Reboot, Yellow opens Local Pi, and Blue opens HDMI &amp; Remote. Back closes any status card.</p></div></section>
 {tv_keyboard}
 <section class="card"><div class="card-head"><span class="eyebrow">HARDWARE</span><h2>Raspberry Pi health</h2></div><div class="body"><div class="stats" id="hardware-stats">{hardware}</div></div></section>
+<section class="card"><div class="card-head"><span class="eyebrow">PI TV KIOSK · MIAMI</span><h2>{checkin}</h2></div><div class="body"><details><summary>How to reconnect from your phone</summary><p>When Ethernet and saved Wi-Fi are unavailable, join the Pi-TV network shown on the TV. Use the password on screen and open <strong>http://10.42.0.1</strong>. Choose a network or type a hidden name. Saved networks remain available.</p></details></div></section>
 <section class="card"><div class="card-head"><span class="eyebrow">NETWORK STATUS</span><h2>Current connection</h2></div><div class="body"><div class="stats" id="network-stats">{network}</div></div></section>
 <section class="card"><div class="card-head"><span class="eyebrow">NETWORK CONFIGURATION</span><h2>Wi-Fi, Ethernet, IPv4, IPv6, DNS, and hostname</h2></div><div class="body">{network_form}</div></section>
 <form method="post" action="/admin/settings"><input type="hidden" name="csrf" value="{session['csrf']}"><section class="card"><div class="card-head"><span class="eyebrow">PLAYLIST</span><h2>{playlist_title}</h2></div><div class="body">{page_rows}<p class="note">{playlist_note}</p></div></section>

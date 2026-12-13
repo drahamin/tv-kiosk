@@ -6,6 +6,8 @@ ConditionPathExists=/home/kiosk/.config/tv-kiosk/kiosk.json
 [Service]
 Type=oneshot
 User=kiosk
+RuntimeDirectory=tv-kiosk-reporting
+RuntimeDirectoryPreserve=yes
 EnvironmentFile=-/etc/tv-kiosk/fleet-runtime.env
 EnvironmentFile=-/etc/tv-kiosk/fleet-reporting.env
 ExecStart=/usr/bin/python3 /opt/tv-kiosk/scripts/fleet.py

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wi-Fi setup · Pi TV Kiosk</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#f2f5f7;background:#10171e;font:16px/1.5 system-ui,sans-serif;color-scheme:dark}
+main{max-width:480px;margin:auto;padding:28px 18px}header,.split{display:flex;justify-content:space-between;align-items:center;gap:8px}
+header{font-weight:650}svg{vertical-align:middle;margin-right:8px;color:#efc372}
+small,aside,p{color:#adbdca;font-size:14px}small{letter-spacing:1px;font-weight:600;font-size:11px}
+h1{letter-spacing:-1px;font-size:30px;line-height:1.2;margin:28px 0 10px}
+p{margin:6px 0 18px}aside,section{padding:18px;background:#1e2934;border:1px solid #354451;border-radius:18px}
+aside{margin-top:16px;padding:12px 16px}strong{color:#72dab4;font-size:13px}b{color:#f2f5f7;font-weight:550}
+label{font-size:14px;font-weight:550}input,button{font:inherit;color:inherit;border:1px solid #425463;border-radius:11px;padding:12px;background:#10171e}
+input:not([type=checkbox]){width:100%;margin:6px 0 12px}
+input:focus{outline:2px solid #70d7bc}input[type=checkbox]{width:18px;height:18px;accent-color:#e9bd6c;vertical-align:middle;margin:0 6px 0 0}
+button{display:block;background:#eac06e;color:#161b20;font-weight:700;width:100%;margin-top:20px;border:0}
+.note{color:#f5ce89;margin:0 0 15px}footer{text-align:center;color:#9aabba;margin-top:20px;font-size:13px}
+</style></head><body><main>
+<header><span><svg width="30" height="30" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="28" height="20" rx="4"/><path d="M16 24v4m-7 0h14M9 13q7-7 14 0m-11 3q4-4 8 0m-5 3h2"/></svg>Pi TV Kiosk</span><strong>● Setup active</strong></header>
+<h1>Connect your display</h1>
+<p>Stay connected to <b>$network</b> even if your phone says there’s no internet.</p>
+<section><p class="note" role="status">$message</p>
+<form method="post" action="/connect" autocomplete="off">
+<input type="hidden" name="token" value="$token">
+<label>Wi-Fi name<input name="ssid" list="nearby" required maxlength="32" autocapitalize="none" spellcheck="false" placeholder="Choose or type a network"></label>
+<datalist id="nearby">$options</datalist>
+<label>Wi-Fi password<input name="password" type="password" required minlength="8" maxlength="63" autocomplete="new-password" placeholder="Enter network password"></label>
+<label><input type="checkbox" name="hidden" value="yes">Hidden network</label>
+<button>Save &amp; connect →</button></form></section>
+<aside><div class="split"><small>DISPLAY</small><b>$model</b></div><div class="split"><small>SOFTWARE</small><b>$version</b></div><div class="split"><small>SETUP ADDRESS</small><b>10.42.0.1</b></div></aside>
+<footer>WPA2 Personal · Your phone will disconnect while the display tries Wi-Fi. If it fails, reconnect to the setup network.</footer>
+</main></body></html>

@@ -151,6 +151,11 @@ mcopy -o -i "$OUTPUT_IMAGE@@$((BOOT_START * 512))" "$WORK_DIR/config.txt" ::conf
 
 ROOT_LOOP=$(losetup --find --show --offset "$((ROOT_START * 512))" --sizelimit "$((ROOT_SECTORS * 512))" "$OUTPUT_IMAGE")
 mount "$ROOT_LOOP" "$WORK_DIR/root"
+for prerequisite in usr/bin/python3 usr/bin/nmcli usr/sbin/dnsmasq; do
+  [[ -e "$WORK_DIR/root/$prerequisite" || -L "$WORK_DIR/root/$prerequisite" ]] || {
+    echo "Base image missing offline Wi-Fi setup component: $prerequisite" >&2; exit 1;
+  }
+done
 
 mkdir -p "$WORK_DIR/root/opt/tv-kiosk-bootstrap" "$WORK_DIR/root/etc/NetworkManager/system-connections" "$WORK_DIR/root/etc/systemd/system/multi-user.target.wants" "$WORK_DIR/root/etc/tv-kiosk"
 if [[ -n "$CLOUDCONNEXA_PROFILE_FILE" ]]; then

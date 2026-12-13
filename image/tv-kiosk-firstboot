@@ -106,7 +106,8 @@ for wifi_ssid in "$WIFI_PRIMARY_SSID" "$WIFI_SECONDARY_SSID"; do
     break
   fi
 done
-if ! nm-online --wait-for-startup --quiet --timeout=180 >> "$LOG_FILE" 2>&1; then
+python3 /opt/tv-kiosk-bootstrap/scripts/setup-wifi.py --firstboot
+if ! nm-online --quiet --timeout=90 >> "$LOG_FILE" 2>&1; then
   printf 'Wi-Fi is not ready yet. A retry will start automatically.\n' >> "$LOG_FILE"
   exit 1
 fi

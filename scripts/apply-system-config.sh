@@ -257,6 +257,11 @@ install -m 0755 "$APP_DIR/scripts/rahamin-kiosk-action" /usr/local/sbin/rahamin-
 install -m 0755 "$APP_DIR/scripts/rahamin-kiosk-action-request" /usr/local/sbin/rahamin-kiosk-action-request
 install -m 0755 "$APP_DIR/scripts/rahamin-kiosk-cloudconnexa" /usr/local/sbin/rahamin-kiosk-cloudconnexa
 install -m 0755 "$APP_DIR/scripts/rahamin-kiosk-mom-edge" /usr/local/sbin/rahamin-kiosk-mom-edge
+for unit in tv-kiosk-wifi-recovery.service tv-kiosk-wifi-recovery.timer; do
+  install -m 0644 "$APP_DIR/systemd/$unit" "/etc/systemd/system/$unit"
+done
+systemctl daemon-reload
+systemctl enable --now tv-kiosk-wifi-recovery.timer
 install -m 0755 "$APP_DIR/scripts/rahamin-kiosk-baiamonte-edge" /usr/local/sbin/rahamin-kiosk-baiamonte-edge
 rm -f /etc/sudoers.d/90-rahamin-kiosk-network /etc/sudoers.d/91-rahamin-kiosk-action
 
