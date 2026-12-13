@@ -86,6 +86,7 @@ def load_config():
         "secondary_display_enabled": bool(config.get("secondary_display_enabled", False)),
         "secondary_display_url": str(config.get("secondary_display_url", "http://192.168.0.10:8123")),
         "secondary_zoom_percent": int(config.get("secondary_zoom_percent", 100)),
+        "resolutions": tuple(config.get(k) for k in ("resolution1", "resolution2")),
         "pages": [{"name": str(page["name"]), "url": str(page["url"])} for page in pages],
     }
 
@@ -727,7 +728,10 @@ def constrained_chromium(profile_name):
     return KIOSK_VARIANT == "baiamonte" and "raspberry pi 3" in model
 
 
-def display_outputs():
+SIZES = {"720p":"1280x720", "1080p":"1920x1080", "1440p":"2560x1440", "2160p":"3840x2160"}
+
+
+def display_outputs(config=None):
     """Return connected Wayland outputs with their current or preferred size."""
     try:
         result = subprocess.run(["wlr-randr"], capture_output=True, text=True, timeout=3, check=False)
@@ -748,6 +752,18 @@ def display_outputs():
     for lines in outputs:
         name = lines[0].split()[0]
         text = "\n".join(lines)
+        modes = re.findall(r"(\d+x\d+) px, ([\d.]+) Hz([^\n]*)", text)
+        prefs = (config or {}).get("resolutions")
+        if prefs and name in MOM_OUTPUTS and prefs[MOM_OUTPUTS.index(name)]:
+            size = SIZES.get(prefs[MOM_OUTPUTS.index(name)])
+            supported = [m for m in modes if m[0] == size and float(m[1]) <= 60.01 and "interlaced" not in m[2]]
+            choice = max(supported, key=lambda m: float(m[1]), default=None)
+            preferred = next((m for m in modes if "preferred" in m[2]), None)
+            if choice or preferred:
+                width,height = map(int,(choice or preferred)[0].split("x"))
+                args = ["--mode", f"{size}@{choice[1]}Hz"] if choice else ["--preferred"]
+                parsed.append(dict(name=name,width=width,height=height,mode_args=args))
+                continue
         match = re.search(r"(\d+)x(\d+) px, [^\n]+\((?:current|preferred)[^)]*\)", text)
         if match:
             parsed.append({"name": name, "width": int(match.group(1)), "height": int(match.group(2))})
@@ -756,18 +772,41 @@ def display_outputs():
 
 def configure_dual_outputs(config):
     if KIOSK_VARIANT == "baiamonte" or not config.get("secondary_display_enabled") or not dual_hdmi_capable():
+        if any(config.get("resolutions", ())):
+            apply_single_mode(display_outputs(config))
         return []
-    outputs = display_outputs()
+    outputs = display_outputs(config)
     hdmi = sorted((item for item in outputs if item["name"].startswith("HDMI-A-")), key=lambda item: item["name"])
     if len(hdmi) < 2:
+        apply_single_mode(hdmi)
         return []
     primary, secondary = hdmi[:2]
-    subprocess.run([
+    command = [
         "wlr-randr",
-        "--output", primary["name"], "--on", "--preferred", "--pos", "0,0",
-        "--output", secondary["name"], "--on", "--preferred", "--pos", f"{primary['width']},0",
-    ], check=False, timeout=8)
+        "--output", primary["name"], "--on", *primary.get("mode_args", ["--preferred"]), "--pos", "0,0",
+        "--output", secondary["name"], "--on", *secondary.get("mode_args", ["--preferred"]), "--pos", f"{primary['width']},0",
+    ]
+    if not apply_layout(command):
+        if any(config.get("resolutions", ())):
+            return configure_dual_outputs(dict(config,resolutions=()))
+        return []
     return [primary, secondary]
+
+
+def apply_layout(command):
+    try:
+        return subprocess.run(command, capture_output=True, check=False, timeout=8).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def apply_single_mode(outputs):
+    for item in outputs:
+        if item.get("mode_args") and hdmi_links().get(item["name"]):
+            command = ["wlr-randr","--output",item["name"]]
+            if not apply_layout(command + item["mode_args"]):
+                apply_layout(command + ["--preferred"])
+            break
 
 
 def hdmi_links():
@@ -968,7 +1007,7 @@ def mom_display_plan(config, *, allow_dual=True):
     if not dual_hdmi_capable():
         return None, []
     physical = mom_physical_hdmi()
-    available = {item["name"]: item for item in display_outputs()}
+    available = {item["name"]: item for item in display_outputs(config)}
     connected = [available[name] for name in MOM_OUTPUTS if name in physical and name in available]
     if not connected:
         # Don't turn off a running output when detection is inconclusive.
@@ -978,9 +1017,9 @@ def mom_display_plan(config, *, allow_dual=True):
         allow_dual and config.get("secondary_display_enabled") and
         len(connected) == 2 and mom_xwayland_ready()
     )
-    command = ["wlr-randr", "--output", primary_name, "--on", "--pos", "0,0"]
+    command = ["wlr-randr", "--output", primary_name, "--on", *connected[0].get("mode_args", []), "--pos", "0,0"]
     if dual:
-        command += ["--output", connected[1]["name"], "--on", "--pos", f"{connected[0]['width']},0"]
+        command += ["--output", connected[1]["name"], "--on", *connected[1].get("mode_args", []), "--pos", f"{connected[0]['width']},0"]
     else:
         for name in MOM_OUTPUTS:
             if name in available and name != primary_name:
@@ -989,6 +1028,8 @@ def mom_display_plan(config, *, allow_dual=True):
         applied = subprocess.run(command, capture_output=True, check=False, timeout=8).returncode == 0
     except (OSError, subprocess.SubprocessError):
         applied = False
+    if not applied and any(config.get("resolutions", ())):
+        return mom_display_plan(dict(config,resolutions=()), allow_dual=allow_dual)
     if dual and not applied:
         return mom_display_plan(config, allow_dual=False)
     return primary_name, connected if dual else []
@@ -1287,7 +1328,7 @@ def supervise():
                 if raw_config["zoom_percent"] != launch_config["zoom_percent"] or raw_config["audio_enabled"] != launch_config["audio_enabled"]:
                     print("Display scale or audio mode changed; restarting Chromium", flush=True)
                     break
-                secondary_settings = ("secondary_display_enabled", "secondary_display_url", "secondary_zoom_percent")
+                secondary_settings = ("secondary_display_enabled", "secondary_display_url", "secondary_zoom_percent", "resolutions")
                 if any(raw_config.get(key) != launch_config.get(key) for key in secondary_settings):
                     print("Second HDMI settings changed; rebuilding the display layout", flush=True)
                     mom_dual_failed = False

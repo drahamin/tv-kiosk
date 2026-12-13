@@ -128,7 +128,9 @@ def report():
         result = "Skipped"
     checked = int((STATE/"update.log").stat().st_mtime) if (STATE/"update.log").exists() else 0
     installed = int((ROOT/".git/logs/HEAD").stat().st_mtime) if (ROOT/".git/logs/HEAD").exists() else 0
-    return dict(name=socket.gethostname(), version=version, checked=checked, updated=installed,
+    modes = {} if os.getenv("KIOSK_HARDWARE_PROFILE") == "zero" else {
+        key:raw.get(key,"auto") for key in ("resolution1","resolution2")}
+    return dict(**modes, name=socket.gethostname(), version=version, checked=checked, updated=installed,
         model=read("/proc/device-tree/model"), disk=f"{shutil.disk_usage('/').free//1048576} MB free",
         ram=f"{int(mem[1])//1024} MB available" if mem else "", uptime=read("/proc/uptime").split(".")[0]+" s",
         temp=f"{int(temp)/1000:.1f} °C" if temp.isdigit() else "",
@@ -181,6 +183,14 @@ def preview(port):
 
 
 def apply(job, attachments=None):
+    resolution = re.fullmatch(r"resolution:(auto|720p|1080p|1440p|2160p):(auto|720p|1080p|1440p|2160p):[0-9a-f]{32}", job)
+    if resolution:
+        path = STATE/"kiosk.json"
+        with sites.lock(path):
+            raw = json.loads(path.read_text())
+            raw["resolution1"], raw["resolution2"] = resolution.groups()
+            sites.store(path, raw)
+        return "Requested HDMI modes: " + " / ".join(resolution.groups())
     match = re.fullmatch(r"(logs|preview1|preview2|wifi):([A-Za-z0-9+/=]{20,1600}):[0-9a-f]{32}",job)
     if match:
         kind,payload = match.groups()

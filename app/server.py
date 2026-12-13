@@ -75,7 +75,15 @@ def default_config():
         return json.load(handle)
 
 
+RESOLUTIONS = {"auto":"Auto (preferred)", "720p":"720p · HD", "1080p":"1080p · Full HD",
+               "1440p":"1440p · QHD", "2160p":"4K · UHD"}
+
+
 def validate_config(config):
+    extra = {k:config[k] for k in ("outputs","mom_single_sites","resolution1","resolution2") if k in config}
+    for key in ("resolution1","resolution2"):
+        if extra.get(key,"auto") not in RESOLUTIONS:
+            raise ValueError("Unsupported HDMI resolution")
     incoming = list(config.get("pages", []))
     if not incoming or len(incoming) > MAX_PAGES:
         raise ValueError("Rahamin Kiosk supports one to five configured pages")
@@ -132,6 +140,7 @@ def validate_config(config):
     if secondary_zoom_percent not in ZOOM_LEVELS:
         raise ValueError("The Baiamonte second-display zoom must be one of the available levels")
     return {
+        **extra,
         "title": title,
         "listen_port": port,
         "rotation_seconds": interval,
@@ -157,8 +166,6 @@ def load_config():
         with CONFIG_PATH.open(encoding="utf-8") as handle:
             raw = json.load(handle)
         clean = validate_config(raw)
-        if clean != raw:
-            atomic_json_write(CONFIG_PATH, clean)
         return clean
 
 
@@ -596,6 +603,16 @@ def admin_page(config, session, message="", error=False, snapshot=None):
     second_display = ""
     if KIOSK_VARIANT != "baiamonte" and HARDWARE_PROFILE != "zero":
         second_display = f'''<section class="card"><div class="card-head"><span class="eyebrow">SECOND HDMI • PI 4 / PI 5</span><h2>Baiamonte display on HDMI 2</h2></div><div class="body grid"><label class="check"><input type="checkbox" name="secondary_display_enabled"{' checked' if config['secondary_display_enabled'] else ''}>Enable the independent Baiamonte TV dashboard</label><label class="wide">Baiamonte dashboard URL<input type="url" name="secondary_display_url" value="{html.escape(config['secondary_display_url'], quote=True)}" required></label><label>Second-display zoom<select name="secondary_zoom_percent">{secondary_zoom_options}</select></label><p class="note wide">Available only when a Raspberry Pi 4 or 5 detects two connected HDMI displays. HDMI 1 keeps the Rahamin five-page kiosk; HDMI 2 shows Baiamonte continuously. Pi 3 and Pi Zero ignore this setting safely.</p></div></section>'''
+    resolution_controls = ""
+    if HARDWARE_PROFILE != "zero":
+        for port in (1, 2):
+            selected = config.get(f"resolution{port}", "auto")
+            choices = "".join(f'<option value="{key}"{" selected" if selected == key else ""}>{label}</option>'
+                              for key,label in RESOLUTIONS.items())
+            resolution_controls += f'<label>HDMI {port} resolution<select name="resolution{port}">{choices}</select></label>'
+        resolution_controls = ('<section class="card"><div class="card-head"><h2>HDMI resolution</h2></div>'
+                               '<div class="body grid">' + resolution_controls +
+                               '<p class="note wide">Unsupported modes fall back to Auto. HDMI 2 requires a second output.</p></div></section>')
     kiosk_name = config["title"]
     hostname = snapshot["hostname"]
     content = f"""<main><section class="hero"><span class="eyebrow">RAHAMIN KIOSK CONTROL CENTER</span><h1>{html.escape(kiosk_name)}</h1><p><strong>Hostname:</strong> {html.escape(hostname)}</p><p>Manage the playlist, test every source, review the Pi and network, and keep the display healthy.</p></section>{notice}
@@ -609,6 +626,7 @@ def admin_page(config, session, message="", error=False, snapshot=None):
 <form method="post" action="/admin/settings"><input type="hidden" name="csrf" value="{session['csrf']}"><section class="card"><div class="card-head"><span class="eyebrow">PLAYLIST</span><h2>{playlist_title}</h2></div><div class="body">{page_rows}<p class="note">{playlist_note}</p></div></section>
 <section class="card"><div class="card-head"><span class="eyebrow">DISPLAY</span><h2>Rahamin Kiosk appearance, audio, and timing</h2></div><div class="body grid"><label>Display title<input name="title" value="{html.escape(config['title'], quote=True)}" required></label>{timing_fields}<label>Page zoom<select name="zoom_percent">{zoom_options}</select></label><label>HDMI audio volume<input type="number" min="0" max="100" name="audio_volume" value="{config['audio_volume']}" required></label><label class="check"><input type="checkbox" name="audio_enabled"{' checked' if config['audio_enabled'] else ''}>Enable audio through the TV</label><label>Theme<select name="theme"><option value="rahamin"{' selected' if config['theme']=='rahamin' else ''}>Rahamin signature</option><option value="midnight"{' selected' if config['theme']=='midnight' else ''}>Midnight aviation</option><option value="coastal"{' selected' if config['theme']=='coastal' else ''}>Miami coastal</option></select></label><label>Screen background<input type="color" name="background" value="{config['background']}"></label><label class="check"><input type="checkbox" name="show_status"{show_checked}>Show page name on pointer movement</label><label class="check"><input type="checkbox" name="setup_complete"{setup_checked}>{setup_label}</label><p class="note wide">HDMI audio uses the Pi's existing hardware output and PipeWire service; no extra media server or transcoding is added. <strong>Samsung remote (Anynet+):</strong> {remote_help}</p></div></section>
 {second_display}
+{resolution_controls}
 <section class="card"><div class="card-head"><span class="eyebrow">SERVER</span><h2>Local administration address</h2></div><div class="body grid"><label>Web port<input type="number" min="1024" max="65535" name="listen_port" value="{config['listen_port']}" required></label><p class="note">Port changes take effect after the Pi restarts. Keep 8999 unless another service requires it.</p></div></section><div class="actions"><a class="button secondary" href="/admin">Discard changes</a><button class="gold" type="submit">Save Rahamin Kiosk settings</button></div></form>
 <section class="card"><div class="card-head"><span class="eyebrow">SECURITY</span><h2>Administrator login</h2></div><div class="body"><form class="grid" method="post" action="/admin/credentials"><input type="hidden" name="csrf" value="{session['csrf']}"><label>New username<input name="username" value="{html.escape(session['username'], quote=True)}" required></label><label>Current password<input type="password" name="current_password" required></label><label>New password<input type="password" name="password" required></label><label>Confirm new password<input type="password" name="confirmation" required></label><div class="actions wide"><button type="submit">Change administrator login</button></div></form></div></section><footer>Rahamin Kiosk • Settings and password changes persist across Miami HA updates</footer></main>
 <script>
@@ -753,7 +771,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(403, "text/plain; charset=utf-8", "Invalid security token\n")
                 return
             if path == "/admin/settings":
-                config = save_config({"title": form.get("title", ""), "listen_port": form.get("listen_port", "8999"), "rotation_seconds": form.get("rotation_seconds", "45"), "transition_seconds": form.get("transition_seconds", "0.7"), "zoom_percent": form.get("zoom_percent", "100"), "audio_enabled": form.get("audio_enabled") == "on", "audio_volume": form.get("audio_volume", "60"), "secondary_display_enabled": form.get("secondary_display_enabled") == "on", "secondary_display_url": form.get("secondary_display_url", "http://192.168.0.10:8123"), "secondary_zoom_percent": form.get("secondary_zoom_percent", "100"), "show_status": form.get("show_status") == "on", "setup_complete": form.get("setup_complete") == "on", "background": form.get("background", "#080706"), "theme": form.get("theme", "rahamin"), "pages": [{"name": form.get(f"page_{i}_name", ""), "url": form.get(f"page_{i}_url", ""), "enabled": form.get(f"page_{i}_enabled") == "on"} for i in range(1, MAX_PAGES + 1)]})
+                previous = load_config()
+                display_fields = {k:previous[k] for k in ("outputs","mom_single_sites") if k in previous}
+                for key in ("resolution1","resolution2"):
+                    display_fields[key] = form.get(key, previous.get(key, "auto"))
+                config = save_config({**display_fields, "title": form.get("title", ""), "listen_port": form.get("listen_port", "8999"), "rotation_seconds": form.get("rotation_seconds", "45"), "transition_seconds": form.get("transition_seconds", "0.7"), "zoom_percent": form.get("zoom_percent", "100"), "audio_enabled": form.get("audio_enabled") == "on", "audio_volume": form.get("audio_volume", "60"), "secondary_display_enabled": form.get("secondary_display_enabled") == "on", "secondary_display_url": form.get("secondary_display_url", "http://192.168.0.10:8123"), "secondary_zoom_percent": form.get("secondary_zoom_percent", "100"), "show_status": form.get("show_status") == "on", "setup_complete": form.get("setup_complete") == "on", "background": form.get("background", "#080706"), "theme": form.get("theme", "rahamin"), "pages": [{"name": form.get(f"page_{i}_name", ""), "url": form.get(f"page_{i}_url", ""), "enabled": form.get(f"page_{i}_enabled") == "on"} for i in range(1, MAX_PAGES + 1)]})
                 self.reply(200, "text/html; charset=utf-8", admin_page(config, session, "Settings saved. The live playlist will reload automatically."))
             elif path == "/admin/network":
                 if not Path("/etc/systemd/system/tv-kiosk-network.path").exists():

@@ -11,6 +11,18 @@ spec.loader.exec_module(agent)
 
 
 class Routes(unittest.TestCase):
+    def test_resolution_is_independent_from_migration(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(agent,"STATE",Path(tmp)):
+            path = Path(tmp)/"kiosk.json"
+            agent.sites.store(path,{"pages":[],"secondary_display_enabled":False})
+            for mode in ("auto","720p","1080p","1440p","2160p"):
+                agent.apply(f"resolution:{mode}:1080p:"+"1"*32)
+                data = agent.json.loads(path.read_text())
+                self.assertEqual((data["resolution1"],data["resolution2"]),(mode,"1080p"))
+                self.assertFalse(data["secondary_display_enabled"])
+            with self.assertRaises(ValueError):
+                agent.apply("resolution:bogus:1080p:"+"1"*32)
+
     def test_service_timeout_is_not_fatal(self):
         with patch.object(agent.subprocess, "run", side_effect=agent.subprocess.TimeoutExpired("systemctl",4)):
             self.assertEqual(agent.status("is-active","tv-kiosk-maintenance.service"),"unknown")

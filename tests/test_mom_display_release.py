@@ -14,6 +14,24 @@ spec.loader.exec_module(controller)
 
 
 class MomDisplayReleaseTests(unittest.TestCase):
+    def test_independent_resolutions_use_advertised_modes_and_actual_offset(self):
+        modes = "".join(f"HDMI-A-{n}\n  3840x2160 px, 60.000000 Hz (preferred, current)\n"
+                        "  1920x1080 px, 59.940000 Hz\n  1280x720 px, 60.000000 Hz\n" for n in (1,2))
+        with patch.object(controller,"dual_hdmi_capable",return_value=True), \
+             patch.object(controller,"mom_physical_hdmi",return_value=set(controller.MOM_OUTPUTS)), \
+             patch.object(controller,"mom_xwayland_ready",return_value=True), \
+             patch.object(controller.subprocess,"run",return_value=MagicMock(stdout=modes,returncode=0)) as run:
+            cfg = {"secondary_display_enabled":True,"resolutions":("1080p","1080p")}
+            _, outputs = controller.mom_display_plan(cfg)
+            self.assertEqual([o["width"] for o in outputs],[1920,1920])
+            args = run.call_args.args[0]
+            self.assertEqual(args.count("1920x1080@59.940000Hz"),2)
+            self.assertIn("1920,0",args)
+            cfg["resolutions"] = ("720p","1440p")
+            _, outputs = controller.mom_display_plan(cfg)
+            self.assertEqual([o["width"] for o in outputs],[1280,3840])
+            self.assertIn("--preferred",run.call_args.args[0])
+
     def test_502_returns_to_display_loop_to_pick_up_repaired_settings(self):
         process = MagicMock()
         process.poll.side_effect = [None, 1]
