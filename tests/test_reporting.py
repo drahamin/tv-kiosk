@@ -11,6 +11,20 @@ spec.loader.exec_module(agent)
 
 
 class Routes(unittest.TestCase):
+    def test_migration_from_two_site_build_does_not_invalidate_own_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(agent,"STATE",Path(tmp)), \
+                patch.object(agent,"mom_route",side_effect=agent.sites.EDGE.get):
+            path = Path(tmp)/"kiosk.json"
+            old = {key:agent.sites.LOCAL[key] for key in ("miami","baiamonte")}
+            agent.sites.store(path, dict(outputs=[dict(old,primary=key) for key in old],
+                pages=[dict(url=agent.sites.EDGE["miami"])],secondary_display_enabled=False,
+                resolution1="1080p",resolution2="1080p"))
+            agent.migrate_mom()
+            saved = agent.json.loads(path.read_text())
+            self.assertTrue(saved.get("mom_single_sites"))
+            self.assertTrue(saved["secondary_display_enabled"])
+            self.assertEqual([o["primary"] for o in saved["outputs"]],list(old))
+
     def test_preserve_known_single_route_on_initial_probe_timeout(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(agent,"STATE",Path(tmp)), \
                 patch.object(agent,"mom_route",return_value=None):

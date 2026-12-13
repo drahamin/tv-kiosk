@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 import tempfile
+from copy import deepcopy
 from contextlib import contextmanager
 from urllib.parse import urlparse
 
@@ -53,7 +54,9 @@ def backup(path, raw):
 
 
 def normalize(raw):
-    data = dict(raw)
+    # Migrations compare raw against disk before committing. Enriching the
+    # nested outputs in place would make an unchanged file look modified.
+    data = deepcopy(raw)
     if "outputs" not in data:
         pages = [p for p in data.get("pages", []) if p.get("enabled", True)]
         if not pages or len(data.get("pages", [])) > 5 or not pages[0].get("url"):
