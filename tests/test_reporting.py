@@ -11,6 +11,19 @@ spec.loader.exec_module(agent)
 
 
 class Routes(unittest.TestCase):
+    def test_first_migration_can_enable_secondary_while_it_retries(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(agent,"STATE",Path(tmp)), \
+             patch.object(agent,"mom_route",side_effect={"miami":agent.sites.EDGE["miami"]}.get):
+            path = Path(tmp)/"kiosk.json"
+            agent.sites.store(path,dict(pages=[dict(url=agent.sites.EDGE["miami"])],
+                secondary_display_enabled=False, resolution1="1080p", resolution2="1080p"))
+            agent.migrate_mom()
+            saved = agent.json.loads(path.read_text())
+            self.assertTrue(saved["mom_single_sites"])
+            self.assertTrue(saved["secondary_display_enabled"])
+            self.assertEqual(saved["secondary_display_url"],agent.sites.LOCAL["baiamonte"])
+            self.assertEqual(saved["resolution2"],"1080p")
+
     def test_extra_sites_are_opt_in_and_preserve_other_output(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(agent,"STATE",Path(tmp)):
             path = Path(tmp)/"kiosk.json"

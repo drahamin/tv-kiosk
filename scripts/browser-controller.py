@@ -71,14 +71,14 @@ def load_config():
         config = json.load(handle)
     if not config.get("setup_complete", True):
         port = int(config.get("listen_port", 8999))
-        return {"rotation_seconds": 3600, "zoom_percent": int(config.get("zoom_percent", 100)), "audio_enabled": bool(config.get("audio_enabled", True)), "audio_volume": int(config.get("audio_volume", 60)), "pages": [{"name": "Configure Rahamin Kiosk", "url": f"http://127.0.0.1:{port}/setup"}]}
+        return {"rotation_seconds": 3600, "zoom_percent": int(config.get("zoom_percent", 100)), "audio_enabled": bool(config.get("audio_enabled", True)), "audio_volume": int(config.get("audio_volume", 60)), "pages": [{"name": "Configure Pi TV Kiosk", "url": f"http://127.0.0.1:{port}/setup"}]}
     pages = [page for page in config.get("pages", []) if page.get("enabled", True) and page.get("url")]
     if HARDWARE_PROFILE == "zero":
         pages = pages[:1]
     if not 1 <= len(pages) <= 5:
-        raise ValueError("Rahamin Kiosk requires one to five enabled pages")
+        raise ValueError("Pi TV Kiosk requires one to five enabled pages")
     return {
-        "title": str(config.get("title", "Rahamin Kiosk")),
+        "title": str(config.get("title", "Pi TV Kiosk")),
         "rotation_seconds": max(5, int(config.get("rotation_seconds", 45))),
         "zoom_percent": int(config.get("zoom_percent", 100)),
         "audio_enabled": bool(config.get("audio_enabled", True)),
@@ -290,7 +290,7 @@ def show_kiosk_badge(config, url, device_id, port=DEBUG_PORT, local_ip=None):
     if not origin or not device_id:
         return False
     title = str(config.get("title") or "").strip()
-    label = f"{title[:40]} · {device_id}" if title and title != "Rahamin Kiosk" else f"Kiosk {device_id}"
+    label = f"{title[:40]} · {device_id}" if title and title not in ("Rahamin Kiosk","Pi TV Kiosk") else f"Kiosk {device_id}"
     if local_ip:
         label += f" · {local_ip}"
     try:

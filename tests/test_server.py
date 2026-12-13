@@ -95,7 +95,7 @@ class KioskServerTests(unittest.TestCase):
     def test_health(self):
         status, body = self.get("/healthz")
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body), {"status": "ok", "name": "Rahamin Kiosk"})
+        self.assertEqual(json.loads(body), {"status": "ok", "name": "Pi TV Kiosk"})
 
     def test_default_admin_login_and_change(self):
         self.assertTrue(self.module.check_credentials("admin", "admin"))
@@ -103,10 +103,17 @@ class KioskServerTests(unittest.TestCase):
         self.assertFalse(self.module.check_credentials("admin", "admin"))
         self.assertTrue(self.module.check_credentials("captain", "new-secret"))
 
-    def test_admin_page_uses_rahamin_name_and_management_sections(self):
+    def test_pi_tv_icon(self):
+        status, body = self.get("/pi-tv-kiosk.svg")
+        self.assertEqual(status, 200)
+        self.assertIn("<svg", body)
+
+    def test_admin_page_uses_pi_tv_name_and_management_sections(self):
         _token, csrf = self.module.new_session("admin")
         body = self.module.admin_page(self.config, {"username": "admin", "csrf": csrf})
-        self.assertIn("Rahamin Kiosk", body)
+        self.assertIn("Pi TV Kiosk", body)
+        self.assertIn("Miami Shores Residence", body)
+        self.assertIn("/pi-tv-kiosk.svg", body)
         self.assertIn("Rotation time", body)
         self.assertIn("Page zoom", body)
         self.assertIn("HDMI audio volume", body)
@@ -139,7 +146,7 @@ class KioskServerTests(unittest.TestCase):
         )
         self.assertIn("<h1>Baiamonte Office 32 &amp; TV</h1>", office)
         self.assertIn("<strong>Hostname:</strong> bai-office-32", office)
-        self.assertIn("<title>Baiamonte Office 32 &amp; TV (bai-office-32) | Rahamin Kiosk</title>", office)
+        self.assertIn("<title>Baiamonte Office 32 &amp; TV (bai-office-32) | Pi TV Kiosk</title>", office)
         self.assertIn("<h1>Baiamonte Big Samsung</h1>", big_screen)
         self.assertNotIn("bai-office-32", big_screen)
         self.assertNotIn("SAMSUNG 75-INCH DISPLAY", office)

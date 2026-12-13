@@ -63,7 +63,7 @@ def mom_route(site):
         markers = (("<title>" + sites.EXTRA[site][2] + "</title>").encode().lower(),)
     for url in sites.routes(site):
         try:
-            with opener.open(url, timeout=2) as response:
+            with opener.open(Request(url, headers={"Accept":"text/html"}), timeout=2 if url == sites.LOCAL[site] else 5) as response:
                 head = response.read(8192).lower()
                 if response.status == 200 and all(marker in head for marker in markers):
                     return url
@@ -72,14 +72,17 @@ def mom_route(site):
     return None
 
 
-def mom_layout(cfg):
+def mom_layout(cfg, *, initial=False):
     names = [output["primary"] for output in cfg["outputs"]]
     routes = {site: mom_route(site) for site in set(names)}
-    if not all(routes.values()):
-        raise ValueError("Waiting for both Mom dashboards")
+    if not routes[names[0]] or (not initial and not routes[names[1]]):
+        raise ValueError("Waiting for requested dashboard")
     cfg["secondary_display_enabled"] = True
     cfg["pages"][0]["url"] = routes[names[0]]
-    cfg["secondary_display_url"] = routes[names[1]]
+    # During the first migration, let the secondary browser independently
+    # resolve and retry its protected route. Do not replace a live main
+    # display when its own page hasn't been verified.
+    cfg["secondary_display_url"] = routes[names[1]] or sites.LOCAL[names[1]]
     cfg["mom_single_sites"] = True
     return cfg
 
@@ -94,7 +97,7 @@ def migrate_mom():
         cfg["outputs"][0]["primary"] = "miami"
         cfg["outputs"][1]["primary"] = "baiamonte"
         cfg = sites.normalize(cfg)
-    ready = mom_layout(cfg)
+    ready = mom_layout(cfg, initial=not raw.get("mom_single_sites"))
     if ready != raw:
         with sites.lock(path):
             if json.loads(path.read_text()) == raw:

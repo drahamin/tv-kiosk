@@ -38,7 +38,7 @@ find_cec_device() {
   # the real connected output. Never use scan to outrank a physical address.
   for device in /dev/cec*; do
     [ -c "$device" ] || continue
-    if printf 'scan\n' | timeout 7 cec-client -s -d 8 -t p -o "Rahamin Kiosk" "$device" 2>&1 |
+    if printf 'scan\n' | timeout 7 cec-client -s -d 8 -t p -o "Pi TV Kiosk" "$device" 2>&1 |
       grep -q "device #0: TV"; then
       printf '%s\n' "$device"
       return
@@ -203,9 +203,9 @@ send_action() {
 run_cec_listener() {
   # libCEC writes to a pipe; flush each key event instead of waiting for a full buffer.
   if command -v stdbuf >/dev/null 2>&1; then
-    stdbuf -oL -eL cec-client -t p -d 31 -o "Rahamin Kiosk" "$1"
+    stdbuf -oL -eL cec-client -t p -d 31 -o "Pi TV Kiosk" "$1"
   else
-    cec-client -t p -d 31 -o "Rahamin Kiosk" "$1"
+    cec-client -t p -d 31 -o "Pi TV Kiosk" "$1"
   fi
 }
 

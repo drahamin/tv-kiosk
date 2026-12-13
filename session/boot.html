@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Starting Rahamin Kiosk</title>
+  <link rel="icon" href="pi-tv-kiosk.svg">
+  <title>Pi TV Kiosk · Miami Shores Residence</title>
   <style>
     * { box-sizing: border-box; }
     html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
@@ -28,7 +29,7 @@
 <body>
   <main>
     <img class="brand" id="brand-logo" src="miami-logo.svg" alt="Miami Shores Residence">
-    <div class="eyebrow" id="brand-name">MIAMI SHORES · RAHAMIN KIOSK</div>
+    <div class="eyebrow" id="brand-name">MIAMI SHORES RESIDENCE · PI TV KIOSK</div>
     <h1 id="heading">Miami Display</h1>
     <p>Your display is starting automatically.</p>
     <div class="track"><div class="bar"></div></div>
@@ -41,7 +42,7 @@
     if (baiamonte) {
       document.getElementById("brand-logo").src = "baiamonte-logo.svg";
       document.getElementById("brand-logo").alt = "Baiamonte Tenuta";
-      document.getElementById("brand-name").textContent = "BAIAMONTE · RAHAMIN KIOSK";
+      document.getElementById("brand-name").textContent = "BAIAMONTE · PI TV KIOSK";
       document.getElementById("heading").textContent = "Baiamonte Display";
     }
   </script>
