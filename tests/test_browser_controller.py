@@ -12,6 +12,19 @@ spec.loader.exec_module(controller)
 
 
 class BrowserControllerTests(unittest.TestCase):
+    def test_tile_health(self):
+        monitor = controller.TileHealth()
+        def sample(now, i=0, stamp=1, pause=False):
+            return monitor.observe("miami",[stamp,[1,2],i,pause,25],now)["state"]
+        self.assertEqual(sample(1),"checking")
+        self.assertEqual(sample(11,1),"moving")
+        self.assertEqual(sample(21,0,2),"checking")
+        self.assertEqual(sample(31,pause=True),"paused")
+        for now in range(41,150,10):
+            state = sample(now)
+        self.assertEqual(state,"unchanged")
+        self.assertEqual(sample(190),"checking")
+
     def test_combined_observes_enabled_tiles_pause_and_reload(self):
         rotation = controller.CombinedRotation()
         def step(i, stamp=1, paused=False):

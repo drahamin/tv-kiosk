@@ -449,6 +449,57 @@ TILE_SAMPLE = """(() => {
 })()"""
 
 
+class TileHealth:
+    """Observe the dashboard itself, never advance it or count a reload as motion."""
+    def __init__(self):
+        self.key = None
+
+    def observe(self, site, sample, now):
+        stamp, ids, index, paused, seconds = sample
+        if not 0 <= index < len(ids) <= 200:
+            self.key = None
+            return None
+        key = (site, stamp, tuple(ids), bool(paused))
+        if key != self.key or now - self.sampled > 30:
+            self.key, self.changed, self.moved = key, now, False
+        elif index != self.index:
+            self.changed, self.moved = now, True
+        self.index, self.sampled = index, now
+        age = int(now - self.changed)
+        state = ("paused" if paused else "single" if len(ids)==1 else
+                 "unchanged" if age > max(90, 3*seconds) else
+                 "moving" if self.moved else "checking")
+        return dict(site=site, tile=index+1, total=len(ids), state=state, seconds=age)
+
+    def read(self, port):
+        tab = next(t for t in devtools("/json/list", port=port, timeout=1) if t.get("type")=="page")
+        site = next(s for s in sites.PAIR if any(dashboard_origin(tab["url"]) == dashboard_origin(url)
+                    for url in sites.routes(s)) and dashboard_origin(tab["url"]))
+        ws = tab["webSocketDebuggerUrl"]
+        if urlparse(ws).port != port:
+            return None
+        result = websocket_command(ws, "Runtime.evaluate",
+            {"expression": TILE_SAMPLE, "returnByValue": True}, timeout=1)
+        return self.observe(site, result["result"]["value"], time.monotonic())
+
+
+def publish_tiles(monitors):
+    rows = {}
+    for number, (monitor, port) in monitors.items():
+        try:
+            rows[number] = monitor.read(port)
+        except Exception:
+            # A missing tab must not interrupt either browser or the remote.
+            monitor.key = None
+    try:
+        dest = Path(f"/run/user/{os.getuid()}/pi-tv-tiles.json")
+        tmp = dest.with_suffix(".tmp")
+        tmp.write_text(json.dumps(rows))
+        tmp.replace(dest)
+    except OSError:
+        pass
+
+
 class CombinedRotation:
     """One dashboard per HDMI at a time. Observe its own enabled tile list."""
     def __init__(self):
@@ -1445,6 +1496,11 @@ def supervise():
             )
             hdmi_recovery = HdmiPictureRecovery(assigned, outputs or ())
             rotations = {}
+            monitors = {name[-1]: (TileHealth(), port) for name, port in assigned.items()
+                        if name.endswith(("-1","-2"))}
+            if not monitors and not dual:
+                monitors["1"] = (TileHealth(), DEBUG_PORT)
+            next_sample = 0
             while running and process.poll() is None:
                 hdmi_recovery.tick(time.monotonic())
                 raw_config = load_config()
@@ -1608,6 +1664,9 @@ def supervise():
                         if secondary_process is not None and not secondary_waiting:
                             show_kiosk_badge(config, secondary_url, device_id, port=DEBUG_PORT + 1, local_ip=address)
                     next_geometry_check = time.monotonic() + 5
+                if time.monotonic() >= next_sample:
+                    publish_tiles(monitors)
+                    next_sample = time.monotonic() + 10
                 time.sleep(1)
         except Exception as exc:
             print(f"Kiosk browser controller: {exc}", flush=True)

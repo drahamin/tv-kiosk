@@ -140,6 +140,26 @@ REMOTE_CHOICE = r"(?:kiosk_home|status_menu|status_pi|status_hdmi|toggle_panel|c
 REMOTE_PATTERN = re.compile(r"(?:on|off) (?:250|350|600)" + (r" " + REMOTE_CHOICE)*4)
 
 
+def device_health():
+    health = {}
+    try:
+        value = subprocess.check_output(["vcgencmd","get_throttled"], timeout=2,
+                                        stderr=subprocess.DEVNULL, text=True).strip()
+        if re.fullmatch(r"throttled=0x[0-9a-fA-F]{1,8}", value):
+            health["power_flags"] = int(value.split("=")[1],16)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    try:
+        path = Path(f"/run/user/{os.getuid()}/pi-tv-tiles.json")
+        if 0 <= time.time()-path.stat().st_mtime <= 35:
+            rows = json.loads(read(path))
+            if isinstance(rows, dict):
+                health["tiles"] = rows
+    except (OSError, ValueError):
+        pass
+    return health
+
+
 def report():
     raw = state_object("kiosk.json")
     try:
@@ -169,7 +189,7 @@ def report():
         ram=f"{int(mem[1])//1024} MB available" if mem else "", uptime=read("/proc/uptime").split(".")[0]+" s",
         temp=f"{int(temp)/1000:.1f} °C" if temp.isdigit() else "",
         hdmi=hdmi.get("ports",""), result=sw["update_state"],
-        browser=sw["browser"],wifi_radios=wifi_radios.public_inventory(),
+        browser=sw["browser"],wifi_radios=wifi_radios.public_inventory(), **device_health(),
         maintenance=status("is-active","tv-kiosk-maintenance.service","tv-kiosk-mom-maintenance.service").splitlines(),
         hdmi1=outputs[0]["primary"],hdmi2=outputs[1]["primary"] if cfg.get("secondary_display_enabled") else "Disabled",
         zoom1=cfg.get("zoom_percent",100),zoom2=cfg.get("secondary_zoom_percent",100))

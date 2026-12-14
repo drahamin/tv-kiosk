@@ -11,6 +11,12 @@ spec.loader.exec_module(agent)
 
 
 class Routes(unittest.TestCase):
+    def test_power_flags(self):
+        with patch.object(agent.subprocess,"check_output",return_value="throttled=0x50005\n"):
+            self.assertEqual(agent.device_health()["power_flags"],0x50005)
+        with patch.object(agent.subprocess,"check_output",side_effect=OSError):
+            self.assertNotIn("power_flags",agent.device_health())
+
     def test_mom_combined_save_during_outage_preserves_other_port(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(agent,"STATE",Path(tmp)), \
                 patch.dict(os.environ,KIOSK_FLEET_VARIANT="mom"), patch.object(agent,"mom_route",return_value=None):
