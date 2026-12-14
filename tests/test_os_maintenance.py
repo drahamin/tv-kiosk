@@ -13,6 +13,23 @@ HELD = "0 upgraded, 0 newly installed, 0 to remove and 6 not upgraded."
 
 
 class Maintenance(unittest.TestCase):
+    def test_only_reviewed_transition(self):
+        plan = ("5 upgraded, 3 newly installed, 1 to remove and 0 not upgraded.\n"
+                "Remv libcamera0.7 [0.7.1+rpt20260609-1]\n" +
+                "".join(f"Inst {p} ({v} Raspberry Pi Foundation:stable)\n"
+                        for p,v in osjob.ADVANCED.items()))
+        osjob.validate_transition(plan)
+        for bad in [plan+"Remv chromium\n",plan.replace("0.8.0","0.9.0"),
+                    plan.replace("libcamera0.7","other"),plan+"Inst other (1 stable)"]:
+            with self.assertRaises(ValueError):
+                osjob.validate_transition(bad)
+        with patch.object(osjob,"guard",return_value=None),patch.object(osjob,"run",
+                side_effect=["",HELD,plan,"",plan+"Remv chromium\n"]) as run:
+            with self.assertRaises(ValueError):
+                osjob.maintain("advanced")
+            self.assertFalse(any("--no-download" in c.args for c in run.call_args_list))
+            self.assertEqual(self.state()["failure_stage"],"plan")
+
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

@@ -12,6 +12,29 @@ import time
 ROOT = Path("/var/lib/pi-tv-os")
 REPORT = ROOT / "status.json"
 PLAN = ("--no-remove", "--with-new-pkgs", "upgrade")
+KERNEL = "6.18.65+rpt-rpi-v8"
+KVERSION = "1:6.18.65-1+rpt1"
+ADVANCED = {
+    "libcamera0.8": "0.8.0+rpt20261104-1",
+    "libcamera-ipa": "0.8.0+rpt20261104-1",
+    "librpicam-app1": "1.15.0-1",
+    "rpicam-apps-core": "1.15.0-1",
+    "linux-base-rpi-v8:arm64": KVERSION,
+    "linux-image-rpi-v8:arm64": KVERSION,
+    f"linux-base-{KERNEL}:arm64": KVERSION,
+    f"linux-image-{KERNEL}:arm64": KVERSION,
+}
+TARGET = ("--no-install-recommends", "install", *(f"{k}={v}" for k,v in ADVANCED.items()))
+
+
+def validate_transition(output):
+    installs = re.findall(r"^Inst (\S+) (?:\[[^\]]+\] )?\((\S+) ", output, re.M)
+    removed = re.findall(r"^(?:Remv|Purg) (\S+)", output, re.M)
+    if (len(installs)!=len(ADVANCED) or dict(installs)!=ADVANCED or
+            removed!=["libcamera0.7"] or
+            not re.search(r"^Remv libcamera0\.7 \[0\.7\.1\+rpt20260609-1\]",output,re.M) or
+            not re.search(r"^5 upgraded, 3 newly installed, 1 to remove and 0 not upgraded\.",output,re.M)):
+        raise ValueError("Not the reviewed camera/kernel transition")
 
 
 def run(*args):
@@ -73,23 +96,38 @@ def maintain(mode):
         run("apt-get","-o","Acquire::Retries=2","--error-on=any","update")
         stage = "plan"
         packages = check_plan(data)
-        if data["pending"] and mode in ("auto","install"):
+        plan = PLAN
+        if mode=="advanced":
+            if data["pending"] or data["held"]!=6:
+                raise ValueError("Unexpected held packages")
+            plan = TARGET
+            validate_transition(run("apt-get","-s",*plan))
+            packages = list(ADVANCED)
+        if mode=="advanced" or (data["pending"] and mode in ("auto","install")):
             opts = ["apt-get","-y","-o","Dpkg::Options::=--force-confold"]
             stage = "download"
             save(data,"downloading")
-            run(*opts,"--download-only",*PLAN)
+            run(*opts,"--download-only",*plan)
+            if mode=="advanced":
+                stage = "plan"
+                validate_transition(run("apt-get","-s",*plan))
             stage = "preflight"
             reason = guard()
             if reason:
                 return save(data,reason)
             save(data,"installing")
             stage = "install"
-            run(*opts,"--no-download",*PLAN)
+            run(*opts,"--no-download",*plan)
             if any(pkg.startswith(("linux-image-","raspi-firmware","raspberrypi-kernel","raspberrypi-bootloader")) for pkg in packages):
                 (ROOT/"kernel-boot").write_text(Path("/proc/sys/kernel/random/boot_id").read_text())
             data.update(installed=int(time.time()))
             stage = "verify"
+            if mode=="advanced" and (run("dpkg","--audit").strip() or
+                    not Path("/lib/modules",KERNEL).is_dir()):
+                raise ValueError("Package verification failed")
             check_plan(data)
+            if mode=="advanced" and (data["held"] or data["pending"]):
+                raise ValueError("Transition incomplete")
         save(data,"pending" if data["pending"] or data["held"] else "current")
     except Exception:
         data["failure_stage"] = stage
@@ -99,7 +137,7 @@ def maintain(mode):
 
 if __name__ == "__main__":
     mode = sys.argv[1]
-    if mode not in ("auto","initial","check","install","pause","resume"):
+    if mode not in ("auto","initial","check","install","pause","resume","advanced"):
         sys.exit(2)
     with (ROOT/"lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)

@@ -7,8 +7,9 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 case "${1:-}" in
-  os-check|os-install|os-pause|os-resume)
+  os-check|os-install|os-pause|os-resume|os-advanced)
     systemctl start --no-block "tv-kiosk-os@${1#os-}.service"
+    exit 0
     ;;
   reboot|shutdown)
     if systemctl list-units 'tv-kiosk-os@*.service' --state=activating --no-legend | grep -q tv-kiosk-os; then
@@ -17,7 +18,6 @@ case "${1:-}" in
     ;;
 esac
 case "${1:-}" in
-  os-check|os-install|os-pause|os-resume) exit 0 ;;
   force-update)
     systemctl start --no-block tv-kiosk-update.service
     ;;

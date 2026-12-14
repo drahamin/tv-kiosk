@@ -152,7 +152,9 @@ def device_health():
             if not status("list-units","tv-kiosk-os@*.service","--state=activating","--no-legend"):
                 data["state"]="failed"
         kernel_changed = read(root/"kernel-boot") == read("/proc/sys/kernel/random/boot_id","unavailable")
-        health["os_update"] = dict(data, paused=(root/"paused").exists(),
+        health["os_update"] = dict(data, advanced=Path("/usr/local/sbin/pi-tv-os").is_file()
+            and "validate_transition" in read("/usr/local/sbin/pi-tv-os")
+            and "os-advanced" in read("/usr/local/sbin/rahamin-kiosk-action"), paused=(root/"paused").exists(),
             timer=status("is-active","tv-kiosk-os.timer")=="active",
             reboot=kernel_changed or Path("/run/reboot-required").exists() or not Path("/lib/modules",os.uname().release).exists())
     try:
@@ -324,7 +326,7 @@ def apply(job, attachments=None):
         content = diagnostics() if kind=="logs" else preview(int(kind[-1]))
         attachments["attachment"] = envelope.seal(payload,content)
         return "Diagnostics received" if kind=="logs" else "HDMI "+kind[-1]+" preview received"
-    if not re.fullmatch(r"(os-check|os-install|os-pause|os-resume|update|restart|reboot|shutdown|start-display|stop-display|display:[12]:(miami|baiamonte|baiamonte_miami|airport|baiamonte_ais|adsb|ais):[0-9]{2,3}):[0-9a-f]{32}",job):
+    if not re.fullmatch(r"(os-advanced|os-check|os-install|os-pause|os-resume|update|restart|reboot|shutdown|start-display|stop-display|display:[12]:(miami|baiamonte|baiamonte_miami|airport|baiamonte_ais|adsb|ais):[0-9]{2,3}):[0-9a-f]{32}",job):
         raise ValueError("Unknown action")
     action = job.split(":")[0]
     if action.startswith("os-") or action in ("update","reboot","shutdown","start-display","stop-display"):
