@@ -26,6 +26,10 @@ class Maintenance(unittest.TestCase):
                 "".join(f"Inst {p} ({v} Raspberry Pi Foundation:stable)\n"
                         for p,v in osjob.ADVANCED.items()))
         osjob.validate_transition(plan)
+        pi5=plan.replace("0.7.1+rpt20260609-1","0.7.2+rpt20260817-1")
+        osjob.validate_transition(pi5)
+        with self.assertRaises(ValueError):
+            osjob.validate_transition(pi5.replace("20260817","20260818"))
         for bad in [plan+"Remv chromium\n",plan.replace("0.8.0","0.9.0"),
                     plan.replace("libcamera0.7","other"),plan+"Inst other (1 stable)"]:
             with self.assertRaises(ValueError):

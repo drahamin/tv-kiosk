@@ -32,7 +32,7 @@ def validate_transition(output):
     removed = re.findall(r"^(?:Remv|Purg) (\S+)", output, re.M)
     if (len(installs)!=len(ADVANCED) or dict(installs)!=ADVANCED or
             removed!=["libcamera0.7"] or
-            not re.search(r"^Remv libcamera0\.7 \[0\.7\.1\+rpt20260609-1\]",output,re.M) or
+            not re.search(r"^Remv libcamera0\.7 \[(?:0\.7\.1\+rpt20260609-1|0\.7\.2\+rpt20260817-1)\]",output,re.M) or
             not re.search(r"^5 upgraded, 3 newly installed, 1 to remove and 0 not upgraded\.",output,re.M)):
         raise ValueError("Not the reviewed camera/kernel transition")
 
