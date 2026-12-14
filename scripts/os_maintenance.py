@@ -2,6 +2,7 @@
 import fcntl
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,6 +11,7 @@ import time
 
 ROOT = Path("/var/lib/pi-tv-os")
 REPORT = ROOT / "status.json"
+PLAN = ("--no-remove", "--with-new-pkgs", "upgrade")
 
 
 def run(*args):
@@ -35,6 +37,19 @@ def save(data, state):
     tmp.replace(REPORT)
 
 
+def check_plan(data):
+    # Use the same solver for all three stages. A dist-upgrade can require
+    # removing a library, blocking even unrelated updates under --no-remove.
+    output = run("apt-get","-s",*PLAN)
+    summary = re.search(r"(\d+) upgraded, (\d+) newly installed, (\d+) to remove and (\d+) not upgraded", output)
+    packages = [line.split()[1] for line in output.splitlines() if line.startswith("Inst ")]
+    if (not summary or int(summary[3]) or re.search(r"^Remv ",output,re.M)
+            or len(packages) != int(summary[1])+int(summary[2])):
+        raise ValueError("Unexpected APT plan")
+    data.update(pending=len(packages), held=int(summary[4]), checked=int(time.time()))
+    return packages
+
+
 def maintain(mode):
     data = json.loads(REPORT.read_text()) if REPORT.exists() else {}
     if mode in ("pause","resume"):
@@ -45,33 +60,39 @@ def maintain(mode):
         return
     if mode=="auto" and (ROOT/"paused").exists():
         return
-    if mode=="initial" and data.get("checked"):
+    if mode=="initial" and data.get("checked") and data.get("state")!="failed":
         return
+    stage = "preflight"
+    data.pop("failure_stage",None)
     try:
         reason = guard()
         if reason:
             return save(data,reason)
         save(data,"checking")
+        stage = "indexes"
         run("apt-get","-o","Acquire::Retries=2","--error-on=any","update")
-        def pending():
-            return [line.split()[1] for line in run("apt-get","-s","dist-upgrade").splitlines()
-                    if line.startswith("Inst ")]
-        packages = pending()
-        data.update(pending=len(packages),checked=int(time.time()))
+        stage = "plan"
+        packages = check_plan(data)
         if data["pending"] and mode in ("auto","install"):
-            opts = ["apt-get","-y","--no-remove","-o","Dpkg::Options::=--force-confold"]
+            opts = ["apt-get","-y","-o","Dpkg::Options::=--force-confold"]
+            stage = "download"
             save(data,"downloading")
-            run(*opts,"--download-only","dist-upgrade")
+            run(*opts,"--download-only",*PLAN)
+            stage = "preflight"
             reason = guard()
             if reason:
                 return save(data,reason)
             save(data,"installing")
-            run(*opts,"--no-download","dist-upgrade")
+            stage = "install"
+            run(*opts,"--no-download",*PLAN)
             if any(pkg.startswith(("linux-image-","raspi-firmware","raspberrypi-kernel","raspberrypi-bootloader")) for pkg in packages):
                 (ROOT/"kernel-boot").write_text(Path("/proc/sys/kernel/random/boot_id").read_text())
-            data.update(installed=int(time.time()),pending=len(pending()))
-        save(data,"pending" if data["pending"] else "current")
+            data.update(installed=int(time.time()))
+            stage = "verify"
+            check_plan(data)
+        save(data,"pending" if data["pending"] or data["held"] else "current")
     except Exception:
+        data["failure_stage"] = stage
         save(data,"failed")
         raise
 

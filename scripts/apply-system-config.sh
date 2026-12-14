@@ -290,7 +290,7 @@ done
 systemctl daemon-reload
 systemctl enable --now tv-kiosk-wifi-recovery.timer
 systemctl enable --now tv-kiosk-os.timer
-if [ ! -e /var/lib/pi-tv-os/status.json ]; then
+if [ ! -e /var/lib/pi-tv-os/status.json ] || grep -q '"state": "failed"' /var/lib/pi-tv-os/status.json; then
   systemctl start --no-block tv-kiosk-os@initial.service
 fi
 install -m 0755 "$APP_DIR/scripts/rahamin-kiosk-baiamonte-edge" /usr/local/sbin/rahamin-kiosk-baiamonte-edge

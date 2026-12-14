@@ -8,6 +8,8 @@ from unittest.mock import patch
 spec=importlib.util.spec_from_file_location("maintenance",Path(__file__).resolve().parents[1]/"scripts/os_maintenance.py")
 osjob=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(osjob)
+PLAN = "1 upgraded, 0 newly installed, 0 to remove and 6 not upgraded.\nInst package"
+HELD = "0 upgraded, 0 newly installed, 0 to remove and 6 not upgraded."
 
 
 class Maintenance(unittest.TestCase):
@@ -27,7 +29,7 @@ class Maintenance(unittest.TestCase):
             self.assertEqual(self.state()["state"],"power")
 
     def test_check_and_pause(self):
-        with patch.object(osjob,"guard",return_value=None),patch.object(osjob,"run",return_value="Inst package") as run:
+        with patch.object(osjob,"guard",return_value=None),patch.object(osjob,"run",return_value=PLAN) as run:
             osjob.maintain("initial")
             self.assertEqual(self.state()["pending"],1)
             osjob.maintain("pause")
@@ -37,16 +39,29 @@ class Maintenance(unittest.TestCase):
             self.assertFalse((osjob.ROOT/"paused").exists())
 
     def test_safety_rechecked_before_install(self):
-        with patch.object(osjob,"guard",side_effect=[None,"hot"]),patch.object(osjob,"run",return_value="Inst package") as run:
+        with patch.object(osjob,"guard",side_effect=[None,"hot"]),patch.object(osjob,"run",return_value=PLAN) as run:
             osjob.maintain("install")
             self.assertEqual(self.state()["state"],"hot")
             self.assertIn("--download-only",run.call_args.args)
 
     def test_no_removals_or_reboot(self):
-        with patch.object(osjob,"guard",return_value=None),patch.object(osjob,"run",side_effect=["","Inst package","","",""]) as run:
+        with patch.object(osjob,"guard",return_value=None),patch.object(osjob,"run",side_effect=["",PLAN,"","",HELD]) as run:
             osjob.maintain("auto")
-            self.assertEqual(self.state()["state"],"current")
+            self.assertEqual(self.state()["state"],"pending")
+            self.assertEqual(self.state()["held"],6)
+            self.assertEqual(self.state()["pending"],0)
             for call in run.call_args_list:
                 self.assertEqual(call.args[0],"apt-get")
-                if "-y" in call.args:
-                    self.assertIn("--no-remove",call.args)
+                if call.args[-1]!="update":
+                    self.assertEqual(call.args[-3:],("--no-remove","--with-new-pkgs","upgrade"))
+
+    def test_fail_closed_then_refresh_without_install(self):
+        with patch.object(osjob,"guard",return_value=None),patch.object(osjob,"run",side_effect=[
+                "",PLAN+"\nRemv libcamera0.7","",HELD]) as run:
+            with self.assertRaises(ValueError):
+                osjob.maintain("install")
+            self.assertEqual(self.state()["failure_stage"],"plan")
+            osjob.maintain("initial")
+            self.assertNotIn("failure_stage",self.state())
+            self.assertEqual(self.state()["held"],6)
+            self.assertEqual(run.call_count,4)
