@@ -61,6 +61,7 @@ def save(data, state):
 
 
 def check_plan(data):
+    data.pop("preview",None)
     # Use the same solver for all three stages. A dist-upgrade can require
     # removing a library, blocking even unrelated updates under --no-remove.
     output = run("apt-get","-s",*PLAN)
@@ -71,6 +72,18 @@ def check_plan(data):
         raise ValueError("Unexpected APT plan")
     data.update(pending=len(packages), held=int(summary[4]), checked=int(time.time()))
     return packages
+
+
+def preview():
+    # Read-only solver output for review. Never used as installation input.
+    output=run("apt-get","-s","--no-install-recommends","dist-upgrade")
+    rows=[]
+    for line in output.splitlines():
+        m=re.match(r"^(Inst|Remv|Purg) (\S+)(?: \[([^\]]+)\])?(?: \((\S+) )?",line)
+        if m:
+            action,name,old,new=m.groups()
+            rows.append(" ".join([action,name,old or "-",new or "-"]))
+    return rows[:24]
 
 
 def maintain(mode):
@@ -96,6 +109,8 @@ def maintain(mode):
         run("apt-get","-o","Acquire::Retries=2","--error-on=any","update")
         stage = "plan"
         packages = check_plan(data)
+        if mode=="check" and data["held"]:
+            data["preview"]=preview()
         plan = PLAN
         if mode=="advanced":
             if data["pending"] or data["held"]!=6:

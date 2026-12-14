@@ -13,6 +13,13 @@ HELD = "0 upgraded, 0 newly installed, 0 to remove and 6 not upgraded."
 
 
 class Maintenance(unittest.TestCase):
+    def test_preview_does_not_install(self):
+        output="Inst kernel [1:1] (1:2 stable)\nRemv libcamera0.7 [0.7]\nInst libcamera0.8 (0.8 stable)"
+        with patch.object(osjob,"guard",return_value=None),patch.object(osjob,"run",side_effect=["",HELD,output]) as run:
+            osjob.maintain("check")
+            self.assertEqual(self.state()["preview"],["Inst kernel 1:1 1:2","Remv libcamera0.7 0.7 -","Inst libcamera0.8 - 0.8"])
+            self.assertIn("-s",run.call_args.args)
+            self.assertEqual(run.call_count,3)
     def test_only_reviewed_transition(self):
         plan = ("5 upgraded, 3 newly installed, 1 to remove and 0 not upgraded.\n"
                 "Remv libcamera0.7 [0.7.1+rpt20260609-1]\n" +
