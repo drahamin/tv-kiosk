@@ -1,0 +1,10 @@
+[Unit]
+Description=Staggered overnight Pi TV OS updates
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 America/New_York
+RandomizedDelaySec=45min
+Unit=tv-kiosk-os@auto.service
+
+[Install]
+WantedBy=timers.target

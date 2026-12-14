@@ -453,6 +453,7 @@ class TileHealth:
     """Observe the dashboard itself, never advance it or count a reload as motion."""
     def __init__(self):
         self.key = None
+        self.lean = "raspberry pi 3" in hardware_model().lower()
 
     def observe(self, site, sample, now):
         stamp, ids, index, paused, seconds = sample
@@ -478,8 +479,18 @@ class TileHealth:
         ws = tab["webSocketDebuggerUrl"]
         if urlparse(ws).port != port:
             return None
+        expression = TILE_SAMPLE
+        if self.lean and site == "baiamonte":
+            expression = """(() => {
+                if (!document.getElementById('pi-tv-lean') && document.head) {
+                    const style = document.createElement('style');
+                    style.id = 'pi-tv-lean';
+                    style.textContent = '.screen.active,.screen.active .card,.screen.active .metric,.tv-kiosk-identity-integrated,.tv-kiosk-identity-integrated *{animation:none!important;opacity:1!important}.metric::after{animation:none!important}';
+                    document.head.append(style);
+                }
+            })();""" + TILE_SAMPLE
         result = websocket_command(ws, "Runtime.evaluate",
-            {"expression": TILE_SAMPLE, "returnByValue": True}, timeout=1)
+            {"expression": expression, "returnByValue": True}, timeout=1)
         return self.observe(site, result["result"]["value"], time.monotonic())
 
 
@@ -1349,6 +1360,8 @@ def launch_chromium(zoom_percent=100, audio_enabled=True, hardware_profile=None,
     if constrained:
         heap_size = 192 if profile_name == "zero" else 256
         command[1:1] = ["--enable-low-end-device-mode", "--disable-smooth-scrolling", "--process-per-site", f"--js-flags=--max-old-space-size={heap_size}"]
+    if "raspberry pi 3" in hardware_model().lower():
+        command.insert(1, "--force-prefers-reduced-motion")
     if not audio_enabled:
         command.insert(-1, "--mute-audio")
     return subprocess.Popen(command)

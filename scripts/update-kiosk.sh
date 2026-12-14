@@ -13,6 +13,10 @@ if id kiosk >/dev/null 2>&1 && [ -d /home/kiosk/.config/tv-kiosk ]; then
 fi
 
 cd "$APP_DIR"
+if systemctl list-units 'tv-kiosk-os@*.service' --state=activating --no-legend | grep -q tv-kiosk-os; then
+  echo "OS maintenance active; skipped until next check"
+  exit 0
+fi
 
 if ! git remote get-url origin >/dev/null 2>&1; then
   # A locally installed image still receives idempotent system repairs.

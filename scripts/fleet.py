@@ -142,6 +142,19 @@ REMOTE_PATTERN = re.compile(r"(?:on|off) (?:250|350|600)" + (r" " + REMOTE_CHOIC
 
 def device_health():
     health = {}
+    root = Path("/var/lib/pi-tv-os")
+    if Path("/etc/systemd/system/tv-kiosk-os.timer").exists():
+        try:
+            data = json.loads(read(root/"status.json","{}"))
+        except ValueError:
+            data = {}
+        if data.get("state") in ("checking","downloading","installing") and time.time()-data.get("at",0)>300:
+            if not status("list-units","tv-kiosk-os@*.service","--state=activating","--no-legend"):
+                data["state"]="failed"
+        kernel_changed = read(root/"kernel-boot") == read("/proc/sys/kernel/random/boot_id","unavailable")
+        health["os_update"] = dict(data, paused=(root/"paused").exists(),
+            timer=status("is-active","tv-kiosk-os.timer")=="active",
+            reboot=kernel_changed or Path("/run/reboot-required").exists() or not Path("/lib/modules",os.uname().release).exists())
     try:
         value = subprocess.check_output(["vcgencmd","get_throttled"], timeout=2,
                                         stderr=subprocess.DEVNULL, text=True).strip()
@@ -311,10 +324,10 @@ def apply(job, attachments=None):
         content = diagnostics() if kind=="logs" else preview(int(kind[-1]))
         attachments["attachment"] = envelope.seal(payload,content)
         return "Diagnostics received" if kind=="logs" else "HDMI "+kind[-1]+" preview received"
-    if not re.fullmatch(r"(update|restart|reboot|shutdown|start-display|stop-display|display:[12]:(miami|baiamonte|baiamonte_miami|airport|baiamonte_ais|adsb|ais):[0-9]{2,3}):[0-9a-f]{32}",job):
+    if not re.fullmatch(r"(os-check|os-install|os-pause|os-resume|update|restart|reboot|shutdown|start-display|stop-display|display:[12]:(miami|baiamonte|baiamonte_miami|airport|baiamonte_ais|adsb|ais):[0-9]{2,3}):[0-9a-f]{32}",job):
         raise ValueError("Unknown action")
     action = job.split(":")[0]
-    if action in ("update","reboot","shutdown","start-display","stop-display"):
+    if action.startswith("os-") or action in ("update","reboot","shutdown","start-display","stop-display"):
         if not Path("/etc/systemd/system/tv-kiosk-action.path").exists():
             raise ValueError("Update watcher missing")
         with tempfile.NamedTemporaryFile(dir=STATE) as tmp:

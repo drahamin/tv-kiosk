@@ -1,0 +1,13 @@
+[Unit]
+Description=Pi TV OS maintenance (%i)
+After=network-online.target tv-kiosk-update.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+StateDirectory=pi-tv-os
+Nice=15
+CPUQuota=80%
+IOSchedulingClass=idle
+TimeoutStartSec=infinity
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/pi-tv-os %i
