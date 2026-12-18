@@ -12,6 +12,21 @@ spec.loader.exec_module(controller)
 
 
 class BrowserControllerTests(unittest.TestCase):
+    def test_boot_only_updates_local_splash(self):
+        tab = {"type":"page", "url":"https://example.org/", "webSocketDebuggerUrl":"local"}
+        with patch.object(controller,"devtools",return_value=[tab]), patch.object(
+                controller,"websocket_command") as send, patch.object(
+                controller,"kiosk_badge_ipv4",return_value="192.168.86.60"):
+            controller.boot_status(9222,"Checking")
+            send.assert_not_called()
+            tab["url"] = controller.BOOT_URI + "?variant=auto"
+            controller.boot_status(9222,"Checking",controller.sites.MTLS["miami"])
+            js = send.call_args.args[2]["expression"]
+            self.assertIn("Miami",js)
+            self.assertIn("192.168.86.60",js)
+            self.assertIn("location.href",js)
+            self.assertNotIn("127.0.0.1",js)
+
     def test_tile_health(self):
         monitor = controller.TileHealth()
         def sample(now, i=0, stamp=1, pause=False):

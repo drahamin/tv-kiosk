@@ -834,14 +834,73 @@ def page_reports_transient_error(tab_id=None, port=DEBUG_PORT):
         return False
 
 
+BOOT_URI = (ROOT / "session" / "boot.html").as_uri()
+
+
+def boot_system():
+    address = kiosk_badge_ipv4()
+    data = {"model": hardware_model().split(" Rev ")[0] or "—",
+            "network": "Local IP", "ip": address or "Not assigned",
+            "temp": "—", "ram": "—", "build": "1.3.0"}
+    try:
+        routes = Path("/proc/net/route").read_text().splitlines()[1:]
+        default = min((row.split() for row in routes if row.split()[1] == "00000000"),
+                      key=lambda row: int(row[6]), default=None)
+        if address and default:
+            if default[0].startswith("wl"):
+                data["network"] = "Wi-Fi IP"
+            elif default[0].startswith(("eth", "en")):
+                data["network"] = "Ethernet IP"
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        temp = int(Path("/sys/class/thermal/thermal_zone0/temp").read_text())
+        data["temp"] = f"{temp / 1000:.1f} °C"
+    except (OSError, ValueError):
+        pass
+    try:
+        mem = re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())
+        if mem:
+            data["ram"] = f"{int(mem[1]) // 1024} MiB"
+    except OSError:
+        pass
+    return data
+
+
+def boot_status(port, stage, url=None):
+    """Only the bundled splash may receive device data. Never block navigation on it."""
+    try:
+        target = next((t for t in devtools("/json/list", port=port, timeout=.5)
+                       if t.get("type") == "page" and t.get("url","").split("?")[0] == BOOT_URI), None)
+        if not target:
+            return
+        data = dict(boot_system(), stage=stage)
+        if url:
+            site = next((s for s in sites.LOCAL if url.rstrip("/") in
+                         [u.rstrip("/") for u in sites.routes(s)]), None)
+            data["target"] = sites.label(site) if site else "Display"
+            if url == PAIRING.as_uri():
+                data["target"] = "Kiosk registration"
+            elif urlparse(url).path == "/setup":
+                data["target"] = "Kiosk setup"
+        expression = ("location.href.split('?')[0] === " + json.dumps(BOOT_URI)
+                      + " && window.updateBoot?.(" + json.dumps(data) + ")")
+        websocket_command(target["webSocketDebuggerUrl"], "Runtime.evaluate",
+                          {"expression": expression}, timeout=.5)
+    except (OSError, HTTPException, ValueError, KeyError, RuntimeError, TypeError):
+        pass
+
+
 def wait_for_page(url, process):
     """Keep the branded boot view up until a single-page kiosk is reachable."""
     while running and process.poll() is None:
         candidate = resolved_dashboard_url(url)
         if page_reachable(candidate):
             return candidate
+        boot_status(DEBUG_PORT, f"Dashboard unavailable · Retrying in {PAGE_RETRY_SECONDS} seconds", url)
         print(f"Page unavailable; retrying in {PAGE_RETRY_SECONDS} seconds: {candidate}", flush=True)
         time.sleep(PAGE_RETRY_SECONDS)
+        boot_status(DEBUG_PORT, "Checking the dashboard…", url)
         # Re-enter the controller so HDMI status and changed settings are
         # processed even when the previous dashboard keeps returning 502.
         if KIOSK_VARIANT == "mom":
@@ -1440,7 +1499,7 @@ def supervise():
                 mom_hotplug.mark_attempt(time.monotonic())
             try:
                 secondary_ready = secondary_reachable(secondary_url)
-                secondary_boot_url = f"{(ROOT / 'session' / 'boot.html').as_uri()}?profile=multi&variant=baiamonte"
+                secondary_boot_url = BOOT_URI
                 secondary_process = launch_chromium(
                     launch_config.get("secondary_zoom_percent", 100),
                     False,
@@ -1452,6 +1511,8 @@ def supervise():
                 )
                 secondary_waiting = not secondary_ready
                 wait_for_chromium(secondary_process, DEBUG_PORT + 1)
+                if secondary_waiting:
+                    boot_status(DEBUG_PORT + 1, "Waiting for the dashboard…", secondary_url)
                 time.sleep(0.5)
                 if KIOSK_VARIANT == "mom":
                     process = launch_chromium(
@@ -1484,6 +1545,7 @@ def supervise():
         tab_id = None
         try:
             wait_for_chromium(process)
+            boot_status(DEBUG_PORT, "Setting up the display…", launch_config["pages"][0]["url"])
             if dual and not place_dual_windows(outputs, process, secondary_process):
                 print("Could not confirm dual-window placement; compositor rules remain active", flush=True)
             enforce_fullscreen((DEBUG_PORT, DEBUG_PORT + 1) if dual else (DEBUG_PORT,))
@@ -1515,6 +1577,8 @@ def supervise():
                 monitors["1"] = (TileHealth(), DEBUG_PORT)
             next_sample = 0
             while running and process.poll() is None:
+                if fingerprint is None:
+                    boot_status(DEBUG_PORT, "Checking the display and network…")
                 hdmi_recovery.tick(time.monotonic())
                 raw_config = load_config()
                 if mom_hotplug is not None and not dual:
@@ -1564,11 +1628,16 @@ def supervise():
                 primary_config.pop("secondary_display_url", None)
                 new_fingerprint = json.dumps(primary_config, sort_keys=True)
                 if new_fingerprint != fingerprint:
+                    if fingerprint is None:
+                        boot_status(DEBUG_PORT, "Configuring audio…", raw_config["pages"][0]["url"])
                     configure_audio(config)
+                    if fingerprint is None:
+                        boot_status(DEBUG_PORT, "Checking the dashboard…", config["pages"][0]["url"])
                     if len(config["pages"]) == 1:
                         if 0 in rotations:
                             reachable_url = rotations[0].url
                             if not reachable_url:
+                                boot_status(DEBUG_PORT, "Waiting for Baiamonte or Miami…")
                                 time.sleep(1)
                                 continue
                         else:
@@ -1578,6 +1647,8 @@ def supervise():
                         if not reachable_url:
                             break
                         config["pages"][0]["url"] = reachable_url
+                    if fingerprint is None:
+                        boot_status(DEBUG_PORT, "Opening the display…", config["pages"][0]["url"])
                     tab_id = show_page(config["pages"][0]["url"], tab_id, preserve_app_window=dual)
                     fingerprint = new_fingerprint
                     current = 0
@@ -1602,9 +1673,13 @@ def supervise():
                 if secondary_process is not None and now >= next_secondary_retry:
                     reachable = secondary_reachable(secondary_url)
                     if reachable and (secondary_waiting or secondary_was_unreachable):
+                        if secondary_waiting:
+                            boot_status(DEBUG_PORT + 1, "Opening the display…", secondary_url)
                         secondary_tab_id = show_page(secondary_url, secondary_tab_id, port=DEBUG_PORT + 1, preserve_app_window=True)
                         secondary_waiting = False
                         print("Baiamonte second display connection restored; reloaded automatically", flush=True)
+                    elif secondary_waiting:
+                        boot_status(DEBUG_PORT + 1, "Dashboard unavailable · Retrying automatically", secondary_url)
                     secondary_was_unreachable = not reachable
                     next_secondary_retry = now + (PAGE_RETRY_SECONDS if secondary_was_unreachable else PAGE_HEALTH_SECONDS)
                 if now >= next_transient_error_check:
