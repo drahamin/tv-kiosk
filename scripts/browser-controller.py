@@ -287,7 +287,8 @@ def badge_expression(origin, text):
       const rect = controls && controls.getBoundingClientRect();
       const edge = rect && rect.width > 0 ? rect.bottom : 0;
       badge.style.top = (edge > 0 && edge < window.innerHeight / 3 ? Math.ceil(edge) + 8 : 12) + 'px';
-      badge.textContent = %s;
+      const label = %s;
+      if (badge.textContent !== label) badge.textContent = label;
       return badge.textContent;
     })()""" % (json.dumps(origin), json.dumps(text))
 
@@ -841,7 +842,7 @@ def boot_system():
     address = kiosk_badge_ipv4()
     data = {"model": hardware_model().split(" Rev ")[0] or "—",
             "network": "Local IP", "ip": address or "Not assigned",
-            "temp": "—", "ram": "—", "build": "1.3.0"}
+            "temp": "—", "ram": "—", "build": "1.3.1"}
     try:
         routes = Path("/proc/net/route").read_text().splitlines()[1:]
         default = min((row.split() for row in routes if row.split()[1] == "00000000"),
@@ -1319,7 +1320,22 @@ def display_size(output_name=None):
     return 1920, 1080
 
 
-def place_dual_windows(outputs, primary_process, secondary_process):
+def windows_aligned(windows):
+    """Check both XWayland canvases without moving, resizing or raising either."""
+    for wid, output, x in windows:
+        try:
+            result = subprocess.run(["xdotool", "getwindowgeometry", "--shell", wid],
+                                    capture_output=True, text=True, timeout=1, check=False)
+            bounds = dict(re.findall(r"^(X|Y|WIDTH|HEIGHT)=(-?\d+)$", result.stdout, re.M))
+            if result.returncode or bounds != dict(X=str(x), Y="0", WIDTH=str(output["width"]),
+                                                   HEIGHT=str(output["height"])):
+                return False
+        except (OSError, subprocess.SubprocessError):
+            return False
+    return True
+
+
+def place_dual_windows(outputs, primary_process, secondary_process, *, periodic=False):
     """Place both XWayland app windows exactly over their assigned outputs."""
     if len(outputs) != 2 or primary_process is None or secondary_process is None:
         return False
@@ -1327,7 +1343,7 @@ def place_dual_windows(outputs, primary_process, secondary_process):
         (primary_process.pid, outputs[0], 0),
         (secondary_process.pid, outputs[1], outputs[0]["width"]),
     )
-    for _attempt in range(40):
+    for _attempt in range(1 if periodic else 40):
         windows = []
         for process_id, output, x_position in placements:
             try:
@@ -1342,6 +1358,8 @@ def place_dual_windows(outputs, primary_process, secondary_process):
                 break
             windows.append((ids[-1], output, x_position))
         if len(windows) == 2:
+            if periodic and windows_aligned(windows):
+                return True
             try:
                 for window_id, output, x_position in windows:
                     # XWayland does not reliably acknowledge --sync geometry
@@ -1355,7 +1373,8 @@ def place_dual_windows(outputs, primary_process, secondary_process):
                 return True
             except (OSError, subprocess.SubprocessError):
                 return False
-        time.sleep(0.25)
+        if not periodic:
+            time.sleep(0.25)
     return False
 
 
@@ -1411,7 +1430,7 @@ def launch_chromium(zoom_percent=100, audio_enabled=True, hardware_profile=None,
     if constrained:
         heap_size = 192 if profile_name == "zero" else 256
         command[1:1] = ["--enable-low-end-device-mode", "--disable-smooth-scrolling", "--process-per-site", f"--js-flags=--max-old-space-size={heap_size}"]
-    if "raspberry pi 3" in hardware_model().lower():
+    if dual or "raspberry pi 3" in hardware_model().lower():
         command.insert(1, "--force-prefers-reduced-motion")
     if not audio_enabled:
         command.insert(-1, "--mute-audio")
@@ -1736,7 +1755,7 @@ def supervise():
                 # can reappear later in the rotation.
                 if time.monotonic() >= next_geometry_check:
                     if dual:
-                        place_dual_windows(outputs, process, secondary_process)
+                        place_dual_windows(outputs, process, secondary_process, periodic=True)
                     enforce_fullscreen((DEBUG_PORT, DEBUG_PORT + 1) if dual else (DEBUG_PORT,))
                     if device_id:
                         address = kiosk_badge_ipv4()

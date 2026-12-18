@@ -58,8 +58,11 @@ def snapshot(state):
         info["offered"] = match[2][:7]
         info["source"] = {"offline":"Signed file","GitHub":"Signed recovery",
                           "http://192.168.86.10:8117":"Miami HA · LAN"}.get(match[3],"Miami HA · Cloudflare")
-    result = command("systemctl","show","tv-kiosk-update.service","--property=Result","--value")
-    if command("systemctl","is-active","tv-kiosk-update.service") in ("active","activating"):
+    update = dict(line.split("=", 1) for line in command(
+        "systemctl","show","tv-kiosk-update.service","--property=Result,ActiveState"
+    ).splitlines() if "=" in line)
+    result = update.get("Result")
+    if update.get("ActiveState") in ("active","activating"):
         result = "Updating"
     elif "Offline package rejected" in text:
         result = "Offline package rejected"

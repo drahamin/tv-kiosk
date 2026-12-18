@@ -48,10 +48,32 @@ else
   target=$(git rev-parse "origin/$BRANCH")
 fi
 
+repair_stamp=/run/pi-tv-kiosk-repair
+recently_repaired() {
+  # Only skip a redundant setup after a successful signed check. /run is
+  # volatile, so each boot and revision still receives a complete pass.
+  [ "$BRANCH" = main ] && [ -f "$repair_stamp" ] || return 1
+  [ "$(cat "$repair_stamp")" = "$current" ] || return 1
+  find "$repair_stamp" -mmin -60 -print | grep -q . || return 1
+  find /run/tv-kiosk-reporting/last.json -mmin -3 -print 2>/dev/null | grep -q . || return 1
+  for config in /etc/tv-kiosk/* /home/kiosk/.config/tv-kiosk/kiosk.json; do
+    [ ! "$config" -nt "$repair_stamp" ] || return 1
+  done
+  if [ -s /etc/tv-kiosk/mom-cloudflare.env ] || [ -s /etc/tv-kiosk/baiamonte-cloudflare.env ]; then
+    systemctl is-active --quiet nginx.service || return 1
+  fi
+  systemctl is-active tv-kiosk-web.service tv-kiosk-fleet.timer tv-kiosk-action.path tv-kiosk-network.path |
+    awk '$0!="active" {failed=1} END {exit (failed || NR!=4)}'
+}
+
 if [ "$current" = "$target" ]; then
-  # Run once even without new source so older images receive system repairs.
+  if recently_repaired; then
+    echo "Current release; recent system repair and reporting healthy"
+    exit 0
+  fi
   if [ -x "$APP_DIR/scripts/apply-system-config.sh" ]; then
     "$APP_DIR/scripts/apply-system-config.sh"
+    printf '%s\n' "$current" > "$repair_stamp" || true
   fi
   exit 0
 fi

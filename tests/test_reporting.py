@@ -11,6 +11,15 @@ spec.loader.exec_module(agent)
 
 
 class Routes(unittest.TestCase):
+    def test_performance_without_kernel_pressure_support(self):
+        data={"/proc/stat":"cpu  20 0 10 65 5 0 0 0 4 0", "/proc/uptime":"124.12 12.0"}
+        mem="MemTotal: 921600 kB\nMemAvailable: 307200 kB\nSwapTotal: 4096 kB\nSwapFree: 2048 kB"
+        with patch.object(agent,"read",side_effect=lambda k:data.get(k,"")):
+            self.assertEqual(agent.performance(mem),dict(ticks=100,busy=30,up=124,ram=300,total=900,swap=2))
+            data["/proc/pressure/memory"]="some avg10=1.24 avg60=0.45"
+            self.assertEqual(agent.performance(mem)["stall"],124)
+            self.assertEqual(agent.performance(""),{})
+
     def test_power_flags(self):
         with patch.object(agent.subprocess,"check_output",return_value="throttled=0x50005\n"):
             self.assertEqual(agent.device_health()["power_flags"],0x50005)

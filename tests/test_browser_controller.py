@@ -12,6 +12,26 @@ spec.loader.exec_module(controller)
 
 
 class BrowserControllerTests(unittest.TestCase):
+    def test_periodic_placement_only_corrects_drift(self):
+        outputs = [dict(width=3840, height=2160)] * 2
+        for x, expected in [(3840,False),(0,True)]:
+            def run(args, **kwargs):
+                if args[1]=="search":
+                    return MagicMock(stdout=args[-1])
+                pos = 0 if args[-1]=="11" else x
+                return MagicMock(returncode=0, stdout=f"X={pos}\nY=0\nWIDTH=3840\nHEIGHT=2160\n")
+            with patch.object(controller.subprocess, "run", side_effect=run) as calls:
+                self.assertTrue(controller.place_dual_windows(outputs, MagicMock(pid=11),
+                                MagicMock(pid=22), periodic=True))
+                self.assertEqual(any(c.args[0][1]=="windowmove" for c in calls.call_args_list), expected)
+                self.assertEqual(any(c.args[0][1]=="windowraise" for c in calls.call_args_list), expected)
+
+    def test_missing_window_does_not_stall_periodic_checks(self):
+        with patch.object(controller.subprocess,"run",return_value=MagicMock(stdout="")) as run:
+            self.assertFalse(controller.place_dual_windows([{"width":1920}]*2,
+                MagicMock(pid=11), MagicMock(pid=22), periodic=True))
+            self.assertEqual(run.call_count,1)
+
     def test_boot_only_updates_local_splash(self):
         tab = {"type":"page", "url":"https://example.org/", "webSocketDebuggerUrl":"local"}
         with patch.object(controller,"devtools",return_value=[tab]), patch.object(

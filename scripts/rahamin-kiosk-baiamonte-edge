@@ -83,14 +83,22 @@ server {{
 {cache_common}
         proxy_cache_valid 200 1d;
     }}
-    location ~ ^/traffic-app/adsb/api/(?:map-tile|weather-tile|nexrad-tile)/ {{
+    location ~ ^/traffic-app/adsb/api/(?:weather-tile|nexrad-tile)/ {{
+{proxy_common}
+        proxy_cache off;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "no-store" always;
+    }}
+    location ~ ^/traffic-app/adsb/api/map-tile/ {{
 {proxy_common}
 {cache_common}
+        proxy_cache_revalidate on;
         proxy_cache_valid 200 30d;
     }}
     location ~* \\.(?:css|js|png|jpe?g|svg|ico|webmanifest|woff2?)$ {{
 {proxy_common}
 {cache_common}
+        proxy_cache_revalidate on;
         proxy_cache_valid 200 1d;
     }}
     location / {{

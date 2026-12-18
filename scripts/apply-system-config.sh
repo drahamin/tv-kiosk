@@ -49,6 +49,17 @@ fi
 # installations. The marker prevents later updates from undoing a deliberate
 # manual disable in Admin.
 HARDWARE_MODEL=${HARDWARE_MODEL:-$(tr -d '\000' < /proc/device-tree/model 2>/dev/null || printf 'Raspberry Pi')}
+# Pi 3: avoid speculative reads of adjacent compressed pages. Leave disk
+# swap, mixed configurations, and administrator-managed swap sizes alone.
+case "$HARDWARE_MODEL" in
+  "Raspberry Pi 3 "*)
+    if awk 'NR>1 && $1 !~ /^\/dev\/zram[0-9]+$/ {other=1} END {exit !(NR>1 && !other)}' /proc/swaps; then
+      if [ "$(cat /proc/sys/vm/page-cluster)" != 0 ]; then
+        sysctl -q -w vm.page-cluster=0 || true
+      fi
+    fi
+    ;;
+esac
 DUAL_HDMI_DEFAULT_MARKER="$STATE_DIR/dual-hdmi-default-v1"
 KIOSK_CONFIG="/home/$KIOSK_USER/.config/tv-kiosk/kiosk.json"
 case "${KIOSK_VARIANT:-auto}:$HARDWARE_MODEL" in

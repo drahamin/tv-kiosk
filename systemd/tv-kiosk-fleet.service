@@ -5,6 +5,7 @@ ConditionPathIsDirectory=/home/kiosk/.config/tv-kiosk
 
 [Service]
 Type=oneshot
+Nice=5
 User=kiosk
 RuntimeDirectory=tv-kiosk-reporting
 RuntimeDirectoryPreserve=yes

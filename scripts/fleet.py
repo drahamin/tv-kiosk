@@ -175,6 +175,24 @@ def device_health():
     return health
 
 
+def performance(meminfo):
+    """Send cumulative counters with the regular heartbeat; no sampler or SD writes."""
+    try:
+        cpu = list(map(int, read("/proc/stat").splitlines()[0].split()[1:9]))
+        mem = {k:int(v) for k,v in re.findall(r"^(MemTotal|MemAvailable|SwapTotal|SwapFree):\s+(\d+)", meminfo, re.M)}
+        total = sum(cpu)
+        perf = dict(ticks=total, busy=total-cpu[3]-cpu[4],
+                    up=int(float(read("/proc/uptime").split()[0])),
+                    ram=mem["MemAvailable"]//1024, total=mem["MemTotal"]//1024,
+                    swap=(mem["SwapTotal"]-mem["SwapFree"])//1024)
+        stalls = re.search(r"^some avg10=(\d+\.\d+)", read("/proc/pressure/memory"), re.M)
+        if stalls:
+            perf["stall"] = round(float(stalls[1])*100)
+        return perf
+    except (IndexError, ValueError, KeyError, OverflowError):
+        return {}
+
+
 def report():
     raw = state_object("kiosk.json")
     try:
@@ -183,7 +201,8 @@ def report():
         cfg = {"outputs": [{"primary":"Check config"}]*2, "secondary_display_enabled":True}
     outputs = cfg["outputs"]
     temp = read("/sys/class/thermal/thermal_zone0/temp")
-    mem = re.search(r"MemAvailable:\s+(\d+)", read("/proc/meminfo"))
+    meminfo = read("/proc/meminfo")
+    mem = re.search(r"MemAvailable:\s+(\d+)", meminfo)
     try:
         version = cmd("git","-c",f"safe.directory={ROOT}","-C",ROOT,"rev-parse","--short","HEAD").decode().strip()
     except (OSError, subprocess.SubprocessError):
@@ -198,6 +217,7 @@ def report():
     if not REMOTE_PATTERN.fullmatch(samsung):
         samsung = REMOTE_DEFAULT
     return dict(**modes, **ethernet_vpn.status(), **tail_admin.status(), tailscale_enroll="v1", software=sw, extra_sites="v1", combined_rotation="v1" if modes else "", name=socket.gethostname(), version=version, checked=sw.get("checked",0), updated=installed,
+        performance=performance(meminfo),
         samsung=samsung,samsung_profile=profile if profile in ("classic","smart") else "auto",
         samsung_last=read(STATE/"remote-last.status","")[:100],
         model=read("/proc/device-tree/model"), disk=f"{shutil.disk_usage('/').free//1048576} MB free",
