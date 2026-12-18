@@ -20,9 +20,11 @@ class BrowserControllerTests(unittest.TestCase):
             controller.boot_status(9222,"Checking")
             send.assert_not_called()
             tab["url"] = controller.BOOT_URI + "?variant=auto"
-            controller.boot_status(9222,"Checking",controller.sites.MTLS["miami"])
+            with patch.object(controller.socket, "gethostname", return_value="office-pi"):
+                controller.boot_status(9222,"Checking")
             js = send.call_args.args[2]["expression"]
-            self.assertIn("Miami",js)
+            self.assertIn('"hostname": "office-pi"',js)
+            self.assertNotIn('"target":',js)
             self.assertIn("192.168.86.60",js)
             self.assertIn("location.href",js)
             self.assertNotIn("127.0.0.1",js)

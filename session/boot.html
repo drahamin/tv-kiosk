@@ -12,7 +12,7 @@ main { width:min(82vw,128vh); text-align:center }
 header,.sites { display:flex; align-items:center; justify-content:center; gap:1.1em }
 header img { width:5em }
 h1 { margin:0; font:700 3.7em/1 Georgia,serif }
-h2 { margin:1.6em 0 .3em; color:#f0d58c; font-size:.92em; letter-spacing:.14em; text-transform:uppercase }
+h2 { margin:1.6em 0 .3em; color:#f0d58c; font-size:.92em; letter-spacing:.14em; overflow-wrap:anywhere }
 p { margin:0; font-size:1.45em; font-weight:600 }
 dl { display:flex; justify-content:space-between; flex-wrap:wrap; gap:1em; margin:1.6em 0 1.2em; padding:1.15em 0; border-block:1px solid #ffffff18; font-variant-numeric:tabular-nums }
 dt,footer { font-size:.8em; color:#b9cecc; letter-spacing:.08em; text-transform:uppercase }
@@ -31,7 +31,7 @@ footer { margin-top:1.25em }
 <body>
 <main>
   <header><img src="pi-tv-kiosk.svg" alt=""><h1>Pi TV Kiosk</h1></header>
-  <h2 id="target">Starting display</h2>
+  <h2 id="hostname">—</h2>
   <p role="status" id="stage">Waiting for the display controller…</p>
   <dl>
     <div><dt id="network">Local IP</dt><dd id="ip">Checking…</dd></div>
@@ -49,7 +49,7 @@ footer { margin-top:1.25em }
 <script>
 let deadline;
 function updateBoot(data) {
-  for (const key of ['target','stage','network','ip','model','temp','ram','build']) {
+  for (const key of ['hostname','stage','network','ip','model','temp','ram','build']) {
     if (data[key]) document.getElementById(key).textContent = data[key];
   }
   clearTimeout(deadline);
