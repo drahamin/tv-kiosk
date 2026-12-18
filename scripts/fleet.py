@@ -8,6 +8,7 @@ import re
 import secrets
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -234,9 +235,48 @@ def report():
         zoom1=cfg.get("zoom_percent",100),zoom2=cfg.get("secondary_zoom_percent",100))
 
 
+def ssh_host_diagnostic():
+    """Report only the stock OpenSSH public host key over signed diagnostics."""
+    kind = "ssh-ed25519"
+    prefix = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20"
+    lines = ["OpenSSH service: " + {
+        "active": "active", "inactive": "inactive", "failed": "failed",
+        "activating": "activating", "deactivating": "deactivating",
+    }.get(status("is-active", "ssh.service"), "unknown")]
+    try:
+        sockets = cmd("ss", "-H", "-ltn", "sport = :22")
+        listening = "yes" if sockets.strip() else "no"
+    except (OSError, subprocess.SubprocessError):
+        listening = "unknown"
+    lines.append("TCP 22 listener on kiosk: " + listening)
+    try:
+        # Never open the private host-key file, and never return the file comment.
+        fd = os.open("/etc/ssh/ssh_host_ed25519_key.pub",
+                     os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                raise ValueError("Not a regular public-key file")
+            raw = source.read(1025)
+        if len(raw) > 1024:
+            raise ValueError("Oversized public key")
+        algorithm, payload, *_ = raw.decode("ascii").split()
+        blob = base64.b64decode(payload, validate=True)
+        if (algorithm != kind or not blob.startswith(prefix) or
+                len(blob) != len(prefix) + 32):
+            raise ValueError("Invalid ED25519 public key")
+        fingerprint = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+        public = base64.b64encode(blob).decode()
+        lines += ["OpenSSH ED25519 fingerprint: SHA256:" + fingerprint,
+                  "OpenSSH ED25519 public key: " + kind + " " + public]
+    except (OSError, UnicodeError, ValueError):
+        lines.append("OpenSSH ED25519 public key: unavailable")
+    return lines
+
+
 def diagnostics():
     # Only known events, never arbitrary journal lines, credentials or URLs.
     lines = [time.strftime("%Y-%m-%d %H:%M:%S %Z")]
+    lines.extend(ssh_host_diagnostic())
     for unit in ("tv-kiosk-web","tv-kiosk-update.timer","tv-kiosk-network.path","tv-kiosk-wifi-recovery.timer"):
         lines.append(unit+": "+status("is-active",unit))
     events = ("Loaded kiosk playlist","Kiosk page connection restored","Kiosk page reported a stale connection",
