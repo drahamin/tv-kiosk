@@ -83,10 +83,15 @@ def default_config():
 
 RESOLUTIONS = {"auto":"Auto (preferred)", "720p":"720p · HD", "1080p":"1080p · Full HD",
                "1440p":"1440p · QHD", "2160p":"4K · UHD"}
+MOTION = {"auto":"Auto · reduced on Pi 3, full on Pi 4/5", "full":"Full motion", "reduced":"Reduced motion"}
 
 
 def validate_config(config):
     extra = {k:config[k] for k in ("outputs","mom_single_sites","resolution1","resolution2") if k in config}
+    if "motion" in config:
+        if not isinstance(config["motion"], str) or config["motion"] not in MOTION:
+            raise ValueError("Unsupported motion preference")
+        extra["motion"] = config["motion"]
     for key in ("resolution1","resolution2"):
         if extra.get(key,"auto") not in RESOLUTIONS:
             raise ValueError("Unsupported HDMI resolution")
@@ -773,12 +778,14 @@ def admin_page(config, session, message="", error=False, snapshot=None):
         second_display = f'''<section class="card"><div class="card-head"><span class="eyebrow">SECOND HDMI • PI 4 / PI 5</span><h2>Baiamonte display on HDMI 2</h2></div><div class="body grid"><label class="check"><input type="checkbox" name="secondary_display_enabled"{' checked' if config['secondary_display_enabled'] else ''}>Enable the independent Baiamonte TV dashboard</label><label class="wide">Baiamonte dashboard URL<input type="url" name="secondary_display_url" value="{html.escape(config['secondary_display_url'], quote=True)}" required></label><label>Second-display zoom<select name="secondary_zoom_percent">{secondary_zoom_options}</select></label><p class="note wide">Available only when a Raspberry Pi 4 or 5 detects two connected HDMI displays. HDMI 1 keeps the primary dashboard; HDMI 2 shows Baiamonte continuously. Pi 3 and Pi Zero ignore this setting safely.</p></div></section>'''
     resolution_controls = ""
     if HARDWARE_PROFILE != "zero":
+        options = "".join(f'<option value="{v}"{" selected" if v == config.get("motion","auto") else ""}>{label}</option>' for v,label in MOTION.items())
+        resolution_controls = f'<label class="wide">Dashboard motion<select name="motion">{options}</select>Changing motion restarts the browser on all outputs.</label>'
         for port in (1, 2):
             selected = config.get(f"resolution{port}", "auto")
             choices = "".join(f'<option value="{key}"{" selected" if selected == key else ""}>{label}</option>'
                               for key,label in RESOLUTIONS.items())
             resolution_controls += f'<label>HDMI {port} resolution<select name="resolution{port}">{choices}</select></label>'
-        resolution_controls = ('<section class="card"><div class="card-head"><h2>HDMI resolution</h2></div>'
+        resolution_controls = ('<section class="card"><div class="card-head"><h2>Display motion &amp; HDMI resolution</h2></div>'
                                '<div class="body grid">' + resolution_controls +
                                '<p class="note wide">Unsupported modes fall back to Auto. HDMI 2 requires a second output.</p></div></section>')
     kiosk_name = "Miami Shores Residence" if config["title"] == "Rahamin Kiosk" else config["title"]
@@ -997,6 +1004,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/admin/settings":
                 previous = load_config()
                 display_fields = {k:previous[k] for k in ("outputs","mom_single_sites") if k in previous}
+                display_fields["motion"] = form.get("motion", previous.get("motion", "auto"))
                 for key in ("resolution1","resolution2"):
                     display_fields[key] = form.get(key, previous.get(key, "auto"))
                 config = save_config({**display_fields, "title": form.get("title", ""), "listen_port": form.get("listen_port", "8999"), "rotation_seconds": form.get("rotation_seconds", "45"), "transition_seconds": form.get("transition_seconds", "0.7"), "zoom_percent": form.get("zoom_percent", "100"), "audio_enabled": form.get("audio_enabled") == "on", "audio_volume": form.get("audio_volume", "60"), "secondary_display_enabled": form.get("secondary_display_enabled") == "on", "secondary_display_url": form.get("secondary_display_url", "http://192.168.0.10:8123"), "secondary_zoom_percent": form.get("secondary_zoom_percent", "100"), "show_status": form.get("show_status") == "on", "setup_complete": form.get("setup_complete") == "on", "background": form.get("background", "#080706"), "theme": form.get("theme", "rahamin"), "pages": [{"name": form.get(f"page_{i}_name", ""), "url": form.get(f"page_{i}_url", ""), "enabled": form.get(f"page_{i}_enabled") == "on"} for i in range(1, MAX_PAGES + 1)]})

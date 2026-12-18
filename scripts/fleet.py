@@ -212,6 +212,10 @@ def report():
     modes = {} if os.getenv("KIOSK_HARDWARE_PROFILE") == "zero" else {
         key:raw.get(key,"auto") for key in ("resolution1","resolution2")}
     sw = software.snapshot(STATE)
+    if modes and "raspberry pi zero" not in read("/proc/device-tree/model").lower():
+        choice = raw.get("motion", "auto")
+        modes["motion"] = choice if choice in sites.MOTION else "auto"
+        modes["motion_mode"] = sites.motion_mode(choice, read("/proc/device-tree/model"))
     samsung = read(STATE/"remote-controls")
     profile = read(STATE/"remote-profile")
     if not REMOTE_PATTERN.fullmatch(samsung):
@@ -319,6 +323,14 @@ def apply(job, attachments=None):
         os.replace(f.name,STATE/"remote-controls")
         return "Samsung remote settings saved"
     resolution = re.fullmatch(r"resolution:(auto|720p|1080p|1440p|2160p):(auto|720p|1080p|1440p|2160p):[0-9a-f]{32}", job)
+    motion = re.fullmatch(r"motion:(auto|full|reduced):[0-9a-f]{32}", job)
+    if motion:
+        path = STATE/"kiosk.json"
+        with sites.lock(path):
+            raw = json.loads(path.read_text())
+            raw["motion"] = motion[1]
+            sites.store(path, raw)
+        return "Motion saved: " + motion[1]
     if resolution:
         path = STATE/"kiosk.json"
         with sites.lock(path):

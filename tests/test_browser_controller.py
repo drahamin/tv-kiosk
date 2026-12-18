@@ -12,6 +12,18 @@ spec.loader.exec_module(controller)
 
 
 class BrowserControllerTests(unittest.TestCase):
+    def test_motion_on_both_outputs(self):
+        for model,choice,reduced in [(4,"auto",False),(5,"auto",False),(3,"auto",True),
+                                     (4,"reduced",True),(3,"full",False)]:
+            with tempfile.TemporaryDirectory() as tmp, patch.object(controller,"STATE_DIR",Path(tmp)), patch.object(
+                    controller,"hardware_model",return_value=f"Raspberry Pi {model} Model B"), patch.object(
+                    controller,"display_size",return_value=(3840,2160)), patch.object(controller.subprocess,"Popen") as popen:
+                for role in ("primary","secondary"):
+                    controller.launch_chromium(role=role,dual=model!=3,motion=choice)
+                    flags=popen.call_args.args[0]
+                    self.assertEqual("--force-prefers-reduced-motion" in flags,reduced)
+                    self.assertEqual("--force-prefers-no-reduced-motion" in flags,not reduced)
+
     def test_periodic_placement_only_corrects_drift(self):
         outputs = [dict(width=3840, height=2160)] * 2
         for x, expected in [(3840,False),(0,True)]:

@@ -8,6 +8,15 @@ from contextlib import contextmanager
 from urllib.parse import urlparse
 
 COMBINED = "baiamonte_miami"
+MOTION = ("auto", "full", "reduced")
+
+
+def motion_mode(choice, model):
+    if choice in ("full", "reduced"):
+        return choice
+    return "reduced" if "raspberry pi 3" in model.lower() else "full"
+
+
 PAIR = ("baiamonte", "miami")
 LOCAL = {"miami": "http://192.168.86.10:8106/", "baiamonte": "http://192.168.0.10:8101/"}
 MTLS = {"miami": "http://127.0.0.1:18206/", "baiamonte": "http://127.0.0.1:18201/"}

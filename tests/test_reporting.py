@@ -11,6 +11,16 @@ spec.loader.exec_module(agent)
 
 
 class Routes(unittest.TestCase):
+    def test_motion_job_preserves_other_settings(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(agent,"STATE",Path(tmp)):
+            path=Path(tmp)/"kiosk.json"
+            agent.sites.store(path,{"resolution1":"2160p"})
+            for mode in ("full","reduced","auto"):
+                agent.apply("motion:"+mode+":"+"1"*32)
+                self.assertEqual(agent.json.loads(path.read_text()),dict(motion=mode,resolution1="2160p"))
+            with self.assertRaises(ValueError):
+                agent.apply("motion:bad:"+"1"*32)
+
     def test_performance_without_kernel_pressure_support(self):
         data={"/proc/stat":"cpu  20 0 10 65 5 0 0 0 4 0", "/proc/uptime":"124.12 12.0"}
         mem="MemTotal: 921600 kB\nMemAvailable: 307200 kB\nSwapTotal: 4096 kB\nSwapFree: 2048 kB"

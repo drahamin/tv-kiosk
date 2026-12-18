@@ -93,6 +93,7 @@ def load_config():
         "secondary_display_enabled": bool(config.get("secondary_display_enabled", False)),
         "secondary_display_url": str(config.get("secondary_display_url", "http://192.168.0.10:8123")),
         "secondary_zoom_percent": int(config.get("secondary_zoom_percent", 100)),
+        "motion": config.get("motion", "auto"),
         "resolutions": tuple(config.get(k) for k in ("resolution1", "resolution2")),
         "pages": [{"name": str(page["name"]), "url": str(page["url"])} for page in pages],
     }
@@ -842,7 +843,7 @@ def boot_system():
     address = kiosk_badge_ipv4()
     data = {"model": hardware_model().split(" Rev ")[0] or "—",
             "network": "Local IP", "ip": address or "Not assigned",
-            "temp": "—", "ram": "—", "build": "1.3.1"}
+            "temp": "—", "ram": "—", "build": "1.3.2"}
     try:
         routes = Path("/proc/net/route").read_text().splitlines()[1:]
         default = min((row.split() for row in routes if row.split()[1] == "00000000"),
@@ -1378,7 +1379,7 @@ def place_dual_windows(outputs, primary_process, secondary_process, *, periodic=
     return False
 
 
-def launch_chromium(zoom_percent=100, audio_enabled=True, hardware_profile=None, role="primary", url=None, output_name=None, output_x=0, dual=False):
+def launch_chromium(zoom_percent=100, audio_enabled=True, hardware_profile=None, role="primary", url=None, output_name=None, output_x=0, dual=False, motion="auto"):
     suffix = "" if role == "primary" else f"-{role}"
     profile = STATE_DIR / f"chromium-profile{suffix}"
     cache = STATE_DIR / f"chromium-cache{suffix}"
@@ -1430,8 +1431,9 @@ def launch_chromium(zoom_percent=100, audio_enabled=True, hardware_profile=None,
     if constrained:
         heap_size = 192 if profile_name == "zero" else 256
         command[1:1] = ["--enable-low-end-device-mode", "--disable-smooth-scrolling", "--process-per-site", f"--js-flags=--max-old-space-size={heap_size}"]
-    if dual or "raspberry pi 3" in hardware_model().lower():
-        command.insert(1, "--force-prefers-reduced-motion")
+    effective = sites.motion_mode(motion, hardware_model())
+    command.insert(1, "--force-prefers-reduced-motion" if effective == "reduced"
+                   else "--force-prefers-no-reduced-motion")
     if not audio_enabled:
         command.insert(-1, "--mute-audio")
     return subprocess.Popen(command)
@@ -1515,6 +1517,7 @@ def supervise():
                     launch_config.get("secondary_zoom_percent", 100),
                     False,
                     role="secondary",
+                    motion=launch_config.get("motion", "auto"),
                     url=secondary_url if secondary_ready else secondary_boot_url,
                     output_name=outputs[1]["name"],
                     output_x=outputs[0]["width"],
@@ -1529,6 +1532,7 @@ def supervise():
                     process = launch_chromium(
                         launch_config["zoom_percent"], launch_config["audio_enabled"],
                         role="primary", output_name=selected, dual=True,
+                        motion=launch_config.get("motion", "auto"),
                     )
                     wait_for_chromium(process)
             except (OSError, subprocess.SubprocessError, RuntimeError):
@@ -1549,6 +1553,7 @@ def supervise():
                 launch_config["zoom_percent"],
                 launch_config["audio_enabled"],
                 role="primary",
+                motion=launch_config.get("motion", "auto"),
                 output_name=selected,
                 dual=dual,
             )
@@ -1615,6 +1620,9 @@ def supervise():
                     break
                 if raw_config["zoom_percent"] != launch_config["zoom_percent"] or raw_config["audio_enabled"] != launch_config["audio_enabled"]:
                     print("Display scale or audio mode changed; restarting Chromium", flush=True)
+                    break
+                if raw_config.get("motion") != launch_config.get("motion"):
+                    print("Motion preference changed; restarting Chromium", flush=True)
                     break
                 secondary_settings = ("secondary_display_enabled", "secondary_display_url", "secondary_zoom_percent", "resolutions")
                 if any(raw_config.get(key) != launch_config.get(key) for key in secondary_settings):
