@@ -3,12 +3,17 @@ set -eu
 
 APP_DIR=${KIOSK_APP_DIR:-/opt/tv-kiosk}
 BRANCH=${KIOSK_UPDATE_BRANCH:-main}
-UPDATE_LOG=/home/kiosk/.config/tv-kiosk/update.log
+UPDATE_LOG_DIR=/var/log/tv-kiosk
+UPDATE_LOG=$UPDATE_LOG_DIR/update.log
 
 # Keep the latest unattended update transcript readable through maintenance
 # SSH. The systemd journal is intentionally not available to the kiosk user.
-if id kiosk >/dev/null 2>&1 && [ -d /home/kiosk/.config/tv-kiosk ]; then
-  install -m 0644 -o kiosk -g kiosk /dev/null "$UPDATE_LOG"
+# This script runs as root, so the transcript lives in a root-owned
+# directory: a file in the kiosk account's own folder could be swapped for a
+# link between creation and the redirect below, making root append to any file.
+if id kiosk >/dev/null 2>&1 && install -d -m 0755 -o root -g root "$UPDATE_LOG_DIR" && [ ! -L "$UPDATE_LOG_DIR" ]; then
+  rm -f "$UPDATE_LOG"
+  install -m 0644 -o root -g root /dev/null "$UPDATE_LOG"
   exec >> "$UPDATE_LOG" 2>&1
 fi
 

@@ -204,7 +204,9 @@ def load_credentials():
 def check_credentials(username, password):
     record = load_credentials()
     digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(record["salt"]), int(record["rounds"])).hex()
-    valid = hmac.compare_digest(username, record["username"]) and hmac.compare_digest(digest, record["password_hash"])
+    # compare_digest rejects non-ASCII str values with TypeError; compare bytes.
+    valid = (hmac.compare_digest(username.encode(), str(record["username"]).encode())
+             and hmac.compare_digest(digest.encode(), str(record["password_hash"]).encode()))
     # Transparently resize existing credentials after the next successful sign-in.
     # The username and password remain unchanged.
     if valid and int(record["rounds"]) != PASSWORD_ROUNDS:
@@ -675,6 +677,7 @@ def remote_panel(session):
     except OSError:
         last = "No button reported yet"
     return f'''<form method="post" action="/admin/remote" id="samsung">
+    <input type="hidden" name="csrf" value="{html.escape(session['csrf'], quote=True)}">
     <h3>Samsung remote · Anynet+ (HDMI-CEC)</h3>
     <p>Last input: {html.escape(last)}</p>
     <p>{" · ".join(hints) or "Model unknown · using standard keys in Auto"}. Auto learns from key patterns, not a model ID.</p>
@@ -765,7 +768,9 @@ def admin_page(config, session, message="", error=False, snapshot=None):
     ))
     playlist_title = "Baiamonte single-page dashboard" if HARDWARE_PROFILE == "zero" else "Up to five full-screen pages"
     playlist_note = "The Pi Zero profile keeps only this page loaded to protect its 512 MB memory." if HARDWARE_PROFILE == "zero" else "Disabled pages stay saved but are skipped by the TV. At least one page must remain enabled."
-    tv_keyboard = f'''<section class="card"><div class="card-head"><span class="eyebrow">NO PHYSICAL KEYBOARD NEEDED</span><h2>TV keyboard</h2></div><div class="body"><p class="note">Use this when a displayed page asks you to sign in. Press Tab to move between fields, type below, then send it to the active TV window. Pi TV Kiosk does not save this text.</p><div class="grid"><label class="wide">Text to type on TV<input id="tv-keyboard-text" type="password" autocomplete="off" placeholder="email, username, or password"></label></div><div class="actions"><button type="button" class="secondary tv-key" data-key="tab">Tab</button><button type="button" class="secondary tv-key" data-key="backspace">Backspace</button><button type="button" class="secondary tv-key" data-key="escape">Escape</button><button type="button" class="gold" id="tv-send-text">Send text</button><button type="button" id="tv-enter">Enter</button><span class="note" id="tv-keyboard-result"></span></div></div></section>'''
+    # /admin/keyboard only accepts input on the Pi Zero (Cog) profile, so only
+    # show the card where it can work.
+    tv_keyboard = "" if HARDWARE_PROFILE != "zero" else f'''<section class="card"><div class="card-head"><span class="eyebrow">NO PHYSICAL KEYBOARD NEEDED</span><h2>TV keyboard</h2></div><div class="body"><p class="note">Use this when a displayed page asks you to sign in. Press Tab to move between fields, type below, then send it to the active TV window. Pi TV Kiosk does not save this text.</p><div class="grid"><label class="wide">Text to type on TV<input id="tv-keyboard-text" type="password" autocomplete="off" placeholder="email, username, or password"></label></div><div class="actions"><button type="button" class="secondary tv-key" data-key="tab">Tab</button><button type="button" class="secondary tv-key" data-key="backspace">Backspace</button><button type="button" class="secondary tv-key" data-key="escape">Escape</button><button type="button" class="gold" id="tv-send-text">Send text</button><button type="button" id="tv-enter">Enter</button><span class="note" id="tv-keyboard-result"></span></div></div></section>'''
     if HARDWARE_PROFILE == "zero":
         timing_fields = f'<input type="hidden" name="rotation_seconds" value="{config["rotation_seconds"]}"><input type="hidden" name="transition_seconds" value="{config["transition_seconds"]}"><p class="note wide">Single-page mode does not rotate or periodically reload the cloud dashboard.</p>'
         setup_label = "Setup complete — show the Baiamonte dashboard"

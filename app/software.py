@@ -6,6 +6,8 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# Written by the root updater in a root-owned directory (world-readable).
+UPDATE_LOG = Path("/var/log/tv-kiosk/update.log")
 
 
 def command(*args):
@@ -30,7 +32,7 @@ def history(rows):
     return result
 
 
-def snapshot(state):
+def snapshot(state, update_log=UPDATE_LOG):
     installed = command("git","-c",f"safe.directory={ROOT}","-C",str(ROOT),"reflog","show",
                         "-40","--date=unix","--format=%H %gD","HEAD")
     try:
@@ -46,7 +48,8 @@ def snapshot(state):
         (["--user"], ("remote","browser"), ("tv-kiosk-remote.service","tv-kiosk-browser.service"))]:
         statuses = command("systemctl",*user,"is-active",*units).splitlines()
         info.update({key:statuses[i] if i<len(statuses) else "unknown" for i,key in enumerate(keys)})
-    path = state/"update.log"
+    # Fall back to the older kiosk-folder location until the new updater has run once.
+    path = update_log if update_log.exists() else state/"update.log"
     try:
         with path.open("rb") as log:
             text = log.read(8192).decode(errors="replace")
