@@ -34,6 +34,10 @@ if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.
     raise SystemExit("BAIAMONTE_CLOUD_ORIGIN must be an HTTPS origin without embedded credentials")
 if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
     raise SystemExit("BAIAMONTE_CLOUD_ORIGIN must contain only scheme and hostname")
+# The hostname is written into a root-loaded nginx config. urlparse accepts
+# ";", spaces and quotes in it, which would let a staged file add directives.
+if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+", parsed.hostname):
+    raise SystemExit("BAIAMONTE_CLOUD_ORIGIN has an invalid hostname")
 if not safe_token.fullmatch(token_id) or not safe_token.fullmatch(token_secret):
     raise SystemExit("Cloudflare Access service-token credentials are missing or invalid")
 

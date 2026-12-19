@@ -114,7 +114,9 @@ class InstallProfileTests(unittest.TestCase):
     def test_pi_four_and_five_enable_second_display_once(self):
         setup = (ROOT / "scripts" / "apply-system-config.sh").read_text(encoding="utf-8")
         self.assertIn("dual-hdmi-default-v1", setup)
-        self.assertIn('config["secondary_display_enabled"] = True', setup)
+        self.assertIn("kiosk-config-edit.py\" dual-hdmi", setup)
+        helper = (ROOT / "scripts" / "kiosk-config-edit.py").read_text(encoding="utf-8")
+        self.assertIn('config["secondary_display_enabled"] = True', helper)
         self.assertIn('rahamin:*"Raspberry Pi 4"*', setup)
         self.assertIn('rahamin:*"Raspberry Pi 5"*', setup)
         self.assertIn('mom:*"Raspberry Pi 4"*', setup)

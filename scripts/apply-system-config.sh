@@ -9,6 +9,7 @@ fi
 APP_DIR=${KIOSK_APP_DIR:-/opt/tv-kiosk}
 KIOSK_USER=${KIOSK_USER:-kiosk}
 KIOSK_UID=$(id -u "$KIOSK_USER")
+KIOSK_GID=$(id -g "$KIOSK_USER")
 STATE_DIR=/var/lib/rahamin-kiosk
 if [ -r /etc/tv-kiosk/kiosk.env ]; then
   . /etc/tv-kiosk/kiosk.env
@@ -65,21 +66,8 @@ KIOSK_CONFIG="/home/$KIOSK_USER/.config/tv-kiosk/kiosk.json"
 case "${KIOSK_VARIANT:-auto}:$HARDWARE_MODEL" in
   rahamin:*"Raspberry Pi 4"*|rahamin:*"Raspberry Pi 5"*|mom:*"Raspberry Pi 4"*|mom:*"Raspberry Pi 5"*)
     if [ ! -e "$DUAL_HDMI_DEFAULT_MARKER" ] && [ -f "$KIOSK_CONFIG" ]; then
-      python3 - "$KIOSK_CONFIG" <<'PY'
-import json
-import sys
-
-path = sys.argv[1]
-with open(path, encoding="utf-8") as handle:
-    config = json.load(handle)
-config["secondary_display_enabled"] = True
-config.setdefault("secondary_display_url", "http://192.168.0.10:8123")
-config.setdefault("secondary_zoom_percent", 100)
-with open(path, "w", encoding="utf-8") as handle:
-    json.dump(config, handle, indent=2)
-    handle.write("\n")
-PY
-      chown "$KIOSK_USER:$KIOSK_USER" "$KIOSK_CONFIG"
+      # kiosk.json is in a kiosk-owned folder: edit it without following links.
+      python3 -I "$APP_DIR/scripts/kiosk-config-edit.py" dual-hdmi "$KIOSK_CONFIG" "$KIOSK_UID" "$KIOSK_GID"
     fi
     install -d -m 0755 "$STATE_DIR"
     touch "$DUAL_HDMI_DEFAULT_MARKER"
@@ -352,21 +340,8 @@ elif [ "${KIOSK_VARIANT:-auto}" = baiamonte ] && [ -s "$BAIAMONTE_EDGE_ENV" ]; t
   systemctl disable --now tv-kiosk-cloudconnexa.service >/dev/null 2>&1 || true
   /usr/local/sbin/rahamin-kiosk-baiamonte-edge
   if [ -f "$KIOSK_CONFIG" ]; then
-    python3 - "$KIOSK_CONFIG" <<'PY'
-import json
-import sys
-
-path = sys.argv[1]
-with open(path, encoding="utf-8") as handle:
-    config = json.load(handle)
-for page in config.get("pages", []):
-    if page.get("enabled") and page.get("url", "").startswith(("http://192.168.0.10:8101", "http://192.168.0.10:8123")):
-        page["url"] = "http://127.0.0.1:18101"
-with open(path, "w", encoding="utf-8") as handle:
-    json.dump(config, handle, indent=2)
-    handle.write("\n")
-PY
-    chown "$KIOSK_USER:$KIOSK_USER" "$KIOSK_CONFIG"
+    # Points enabled local Baiamonte pages at http://127.0.0.1:18101.
+    python3 -I "$APP_DIR/scripts/kiosk-config-edit.py" baiamonte-edge "$KIOSK_CONFIG" "$KIOSK_UID" "$KIOSK_GID"
   fi
 elif [ -s /etc/tv-kiosk/cloudconnexa-baiamonte-dashboard.ovpn ]; then
   systemctl enable --now tv-kiosk-cloudconnexa.service >/dev/null
