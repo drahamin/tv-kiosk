@@ -294,6 +294,28 @@ def badge_expression(origin, text):
     })()""" % (json.dumps(origin), json.dumps(text))
 
 
+# Older labwc builds lack idle hiding. Reuse the existing per-display CDP
+# checks so a new document gets its own listener, without polling the mouse,
+# moving it between screens, or sending shortcuts to the active window.
+CURSOR_GUARD = """(() => {
+    try {
+        if (!document.head || document.getElementById('pi-tv-idle-pointer')) return;
+        const style = document.createElement('style');
+        style.id = 'pi-tv-idle-pointer';
+        style.textContent = 'html, html * { cursor: none !important; }';
+        document.head.appendChild(style);
+        let timer;
+        function active() {
+            style.disabled = true;
+            clearTimeout(timer);
+            timer = setTimeout(() => { style.disabled = false; }, 3000);
+        }
+        for (const event of ['pointermove', 'pointerdown', 'wheel'])
+            window.addEventListener(event, active, {capture: true, passive: true});
+    } catch (_) { /* Never block status checks on restricted pages. */ }
+})();\n"""
+
+
 def show_kiosk_badge(config, url, device_id, port=DEBUG_PORT, local_ip=None):
     origin = dashboard_origin(url)
     if not origin or not device_id:
@@ -308,7 +330,7 @@ def show_kiosk_badge(config, url, device_id, port=DEBUG_PORT, local_ip=None):
         if len(targets) != 1 or dashboard_origin(targets[0].get("url", "")) != origin:
             return False
         result = websocket_command(targets[0]["webSocketDebuggerUrl"], "Runtime.evaluate",
-                                   {"expression": badge_expression(origin, label), "returnByValue": True}, timeout=1)
+                                   {"expression": CURSOR_GUARD + badge_expression(origin, label), "returnByValue": True}, timeout=1)
         return result.get("result", {}).get("value") == label
     except (OSError, URLError, ValueError, RuntimeError, KeyError, TypeError):
         return False
@@ -809,7 +831,7 @@ def page_reports_transient_error(tab_id=None, port=DEBUG_PORT):
             target["webSocketDebuggerUrl"],
             "Runtime.evaluate",
             {
-                "expression": """(() => {
+                "expression": CURSOR_GUARD + """(() => {
                     const title = (document.title || '').toLowerCase();
                     const body = ((document.body && document.body.innerText) || '').slice(0, 6000).toLowerCase();
                     const cloudflareError = Boolean(document.querySelector(
@@ -843,7 +865,7 @@ def boot_system():
     address = kiosk_badge_ipv4()
     data = {"model": hardware_model().split(" Rev ")[0] or "—",
             "network": "Local IP", "ip": address or "Not assigned",
-            "temp": "—", "ram": "—", "build": "1.3.2"}
+            "temp": "—", "ram": "—", "build": "1.3.3"}
     try:
         routes = Path("/proc/net/route").read_text().splitlines()[1:]
         default = min((row.split() for row in routes if row.split()[1] == "00000000"),

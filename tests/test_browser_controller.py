@@ -1,5 +1,8 @@
 import importlib.util
 import json
+import shutil
+import subprocess
+import xml.etree.ElementTree as ET
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +15,43 @@ spec.loader.exec_module(controller)
 
 
 class BrowserControllerTests(unittest.TestCase):
+    def test_compositor_idle_cursor(self):
+        root = ET.parse(MODULE_PATH.parents[1] / "session/labwc-rc.xml")
+        self.assertEqual(root.findtext("mouse/hideCursor"), "yes")
+        self.assertEqual(root.findtext("mouse/hideCursorDelay"), "3000")
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node")
+    def test_cursor_idle_and_relaunch(self):
+        subprocess.run(["node", "-e", """
+const assert = require('node:assert/strict'), vm = require('node:vm');
+const guard = """ + json.dumps(controller.CURSOR_GUARD) + """;
+for (let launch=0; launch<2; launch++) {
+    const events = {}, timers = new Map();
+    let style, id = 0;
+    const page = vm.createContext({
+        document: {
+            head: {appendChild(s){style=s}},
+            getElementById(name){return style?.id===name ? style : null},
+            createElement(){return {disabled:false}}
+        },
+        window:{addEventListener(name, fn){assert(!events[name]); events[name]=fn}},
+        clearTimeout(id){timers.delete(id)},
+        setTimeout(fn, ms){assert.equal(ms,3000); timers.set(++id,fn); return id}
+    });
+    vm.runInContext(guard, page);
+    assert.match(style.textContent, /cursor: none/);
+    assert.equal(style.disabled, false);
+    events.pointermove();
+    assert.equal(vm.runInContext(guard + '42', page), 42);
+    assert.equal(style.disabled, true);
+    events.pointerdown();
+    events.wheel();
+    assert.equal(timers.size,1);
+    timers.get(id)();
+    assert.equal(style.disabled, false);
+}
+"""], check=True, timeout=5)
+
     def test_motion_on_both_outputs(self):
         for model,choice,reduced in [(4,"auto",False),(5,"auto",False),(3,"auto",True),
                                      (4,"reduced",True),(3,"full",False)]:
@@ -449,6 +489,7 @@ class BrowserControllerTests(unittest.TestCase):
         ):
             self.assertTrue(controller.page_reports_transient_error("page-1"))
         expression = command.call_args.args[2]["expression"]
+        self.assertTrue(expression.startswith(controller.CURSOR_GUARD))
         self.assertIn("#cf-error-details", expression)
         self.assertIn("this site can’t be reached", expression)
         self.assertIn("err_connection_", expression)

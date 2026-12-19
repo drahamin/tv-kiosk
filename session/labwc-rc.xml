@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <labwc_config>
+  <mouse>
+    <hideCursor>yes</hideCursor>
+    <hideCursorDelay>3000</hideCursorDelay>
+  </mouse>
   <keyboard>
     <keybind key="A-W-h">
       <action name="HideCursor" />
