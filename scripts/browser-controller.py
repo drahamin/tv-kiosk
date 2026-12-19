@@ -299,11 +299,16 @@ def badge_expression(origin, text):
 # moving it between screens, or sending shortcuts to the active window.
 CURSOR_GUARD = """(() => {
     try {
-        if (!document.head || document.getElementById('pi-tv-idle-pointer')) return;
-        const style = document.createElement('style');
-        style.id = 'pi-tv-idle-pointer';
-        style.textContent = 'html, html * { cursor: none !important; }';
-        document.head.appendChild(style);
+        const key = Symbol.for('pi-tv-idle-pointer');
+        if (document[key]) {
+            if (!document.adoptedStyleSheets.includes(document[key]))
+                document.adoptedStyleSheets.push(document[key]);
+            return;
+        }
+        const style = new CSSStyleSheet();
+        style.replaceSync('html, html * { cursor: none !important; }');
+        document.adoptedStyleSheets.push(style);
+        document[key] = style;
         let timer;
         function active() {
             style.disabled = true;

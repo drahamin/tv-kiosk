@@ -29,10 +29,10 @@ for (let launch=0; launch<2; launch++) {
     const events = {}, timers = new Map();
     let style, id = 0;
     const page = vm.createContext({
-        document: {
-            head: {appendChild(s){style=s}},
-            getElementById(name){return style?.id===name ? style : null},
-            createElement(){return {disabled:false}}
+        document: {adoptedStyleSheets:[]},
+        CSSStyleSheet:class {
+            constructor(){style=this;this.disabled=false}
+            replaceSync(text){this.textContent=text}
         },
         window:{addEventListener(name, fn){assert(!events[name]); events[name]=fn}},
         clearTimeout(id){timers.delete(id)},
@@ -42,7 +42,9 @@ for (let launch=0; launch<2; launch++) {
     assert.match(style.textContent, /cursor: none/);
     assert.equal(style.disabled, false);
     events.pointermove();
+    assert.equal(page.document.adoptedStyleSheets.pop(),style);
     assert.equal(vm.runInContext(guard + '42', page), 42);
+    assert.equal(page.document.adoptedStyleSheets[0],style);
     assert.equal(style.disabled, true);
     events.pointerdown();
     events.wheel();
