@@ -24,6 +24,7 @@ class MomMaintenanceTests(unittest.TestCase):
             staged = d / "apply.sh"
             staged.write_text(script.read_text().replace("/etc/tv-kiosk", directory)
                               .replace("/etc/systemd/system", directory)
+                              .replace("/usr/local/libexec/pi-tv-mom-maintenance/cloudflared", str(d / "standalone"))
                               .replace("/usr/bin/cloudflared", str(d / "cloudflared")))
             log = d / "systemctl.log"
             env = {**os.environ, "PATH": f"{d / 'bin'}:{os.environ['PATH']}",
@@ -50,6 +51,17 @@ class MomMaintenanceTests(unittest.TestCase):
             self.assertEqual(lines.count("daemon-reload"), 1)
             self.assertEqual(lines.count("enable --now --no-block tv-kiosk-mom-maintenance.service"), 2)
             self.assertNotIn("fixture-secret", log.read_text())
+
+            # A routine fleet upgrade must not replace the existing offsite unit.
+            standalone = d / "standalone"
+            standalone.touch(mode=0o755)
+            unit = d / "tv-kiosk-mom-maintenance.service"
+            original = unit.read_text().replace("/usr/bin/cloudflared", str(standalone))
+            unit.write_text(original)
+            self.assertEqual(run("mom").returncode, 0)
+            self.assertEqual(unit.read_text(), original)
+            self.assertEqual(log.read_text().splitlines().count("daemon-reload"), 1)
+            self.assertEqual(run("mom", "0:0:644").returncode, 1)
 
     def test_service_uses_systemd_secret_and_retries(self):
         unit = (ROOT / "systemd/tv-kiosk-mom-maintenance.service").read_text()

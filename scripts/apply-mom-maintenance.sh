@@ -13,6 +13,14 @@ case "$(stat -c '%u:%g:%a' "$TOKEN")" in
   0:0:400|0:0:600) ;;
   *) echo "Mom maintenance tunnel not started: token must be root-only" >&2; exit 1 ;;
 esac
+# Keep the supported standalone installation on existing offsite units.
+# Neither the per-device assignment nor the installer belongs in this release.
+standalone=/usr/local/libexec/pi-tv-mom-maintenance/cloudflared
+if [ -x "$standalone" ] && [ -f "$DEST" ] &&
+   grep -Fq "ExecStart=$standalone tunnel " "$DEST"; then
+  systemctl enable --now --no-block "$UNIT"
+  exit 0
+fi
 if [ ! -x /usr/bin/cloudflared ]; then
   echo "Mom maintenance tunnel not started: install the supported cloudflared package" >&2
   exit 1
