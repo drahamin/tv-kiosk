@@ -8,7 +8,7 @@ helper opens the file with O_NOFOLLOW, checks the open descriptor itself, and
 rewrites the same descriptor, so there is no window to swap the file.
 
 Usage: kiosk-config-edit.py dual-hdmi|baiamonte-edge PATH KIOSK_UID KIOSK_GID
-Exit status 0 on success or when there is nothing safe to edit.
+Exit status 0 only after a successful edit. Refused edits return 1.
 """
 import json
 import os
@@ -68,4 +68,4 @@ def edit(mode, path, owner_uid, owner_gid):
 
 if __name__ == "__main__":
     mode, target, uid, gid = sys.argv[1:]
-    edit(mode, target, int(uid), int(gid))
+    sys.exit(0 if edit(mode, target, int(uid), int(gid)) else 1)

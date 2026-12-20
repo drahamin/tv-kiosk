@@ -80,6 +80,33 @@ class RootFileTrustFixes(unittest.TestCase):
             self.assertEqual(self.run_edit("dual-hdmi", path).returncode, 0)
             self.assertTrue(json.loads(path.read_text())["secondary_display_enabled"])
 
+    def test_dual_hdmi_marker_requires_successful_edit_after_home_repair(self):
+        script = (ROOT / "scripts/apply-system-config.sh").read_text()
+        start = script.index("DUAL_HDMI_DEFAULT_MARKER=")
+        self.assertLess(script.index('touch "$STATE_DIR/home-ownership-v1"'), start)
+        block = script[start:script.index("\nesac", start)+5]
+        block = block.replace("/home/$KIOSK_USER/.config/tv-kiosk/kiosk.json", "$STATE_DIR/kiosk.json")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "kiosk.json"
+            marker = Path(tmp) / "dual-hdmi-default-v1"
+            def run(uid):
+                env = dict(os.environ, APP_DIR=str(ROOT), STATE_DIR=tmp, KIOSK_VARIANT="rahamin",
+                           HARDWARE_MODEL="Raspberry Pi 4 Model B", KIOSK_UID=str(uid), KIOSK_GID=str(os.getgid()))
+                return subprocess.run(["sh", "-eu", "-c", block], env=env, capture_output=True, text=True)
+            self.assertEqual(run(os.getuid()).returncode, 0)
+            self.assertFalse(marker.exists())
+            path.write_text("{}")
+            refused = run(os.getuid()+1)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("kiosk.json not edited", refused.stderr)
+            self.assertFalse(marker.exists())
+            self.assertEqual(run(os.getuid()).returncode, 0)
+            self.assertTrue(marker.exists())
+            self.assertTrue(json.loads(path.read_text())["secondary_display_enabled"])
+            path.write_text('{"secondary_display_enabled": false}')
+            self.assertEqual(run(os.getuid()).returncode, 0)
+            self.assertFalse(json.loads(path.read_text())["secondary_display_enabled"])
+
     def test_config_edit_does_not_follow_links(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "protected.json"
@@ -87,11 +114,11 @@ class RootFileTrustFixes(unittest.TestCase):
             target.write_text(original)
             link = Path(tmp) / "kiosk.json"
             link.symlink_to(target)
-            self.run_edit("dual-hdmi", link)
+            self.assertNotEqual(self.run_edit("dual-hdmi", link).returncode, 0)
             self.assertEqual(target.read_text(), original)
             link.unlink()
             os.link(target, link)
-            self.run_edit("dual-hdmi", link)
+            self.assertNotEqual(self.run_edit("dual-hdmi", link).returncode, 0)
             self.assertEqual(target.read_text(), original)
 
     def test_baiamonte_edge_rejects_hostnames_that_break_nginx_config(self):

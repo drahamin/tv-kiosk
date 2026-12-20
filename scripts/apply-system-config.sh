@@ -61,18 +61,6 @@ case "$HARDWARE_MODEL" in
     fi
     ;;
 esac
-DUAL_HDMI_DEFAULT_MARKER="$STATE_DIR/dual-hdmi-default-v1"
-KIOSK_CONFIG="/home/$KIOSK_USER/.config/tv-kiosk/kiosk.json"
-case "${KIOSK_VARIANT:-auto}:$HARDWARE_MODEL" in
-  rahamin:*"Raspberry Pi 4"*|rahamin:*"Raspberry Pi 5"*|mom:*"Raspberry Pi 4"*|mom:*"Raspberry Pi 5"*)
-    if [ ! -e "$DUAL_HDMI_DEFAULT_MARKER" ] && [ -f "$KIOSK_CONFIG" ]; then
-      # kiosk.json is in a kiosk-owned folder: edit it without following links.
-      python3 -I "$APP_DIR/scripts/kiosk-config-edit.py" dual-hdmi "$KIOSK_CONFIG" "$KIOSK_UID" "$KIOSK_GID"
-    fi
-    install -d -m 0755 "$STATE_DIR"
-    touch "$DUAL_HDMI_DEFAULT_MARKER"
-    ;;
-esac
 
 # Current Raspberry Pi OS Lite releases do not always consume userconf.txt
 # before this root-owned first-boot installer runs. In that case useradd creates
@@ -262,6 +250,19 @@ if [ ! -e "$STATE_DIR/home-ownership-v1" ]; then
   install -d -m 0755 "$STATE_DIR"
   touch "$STATE_DIR/home-ownership-v1"
 fi
+
+DUAL_HDMI_DEFAULT_MARKER="$STATE_DIR/dual-hdmi-default-v1"
+KIOSK_CONFIG="/home/$KIOSK_USER/.config/tv-kiosk/kiosk.json"
+case "${KIOSK_VARIANT:-auto}:$HARDWARE_MODEL" in
+  rahamin:*"Raspberry Pi 4"*|rahamin:*"Raspberry Pi 5"*|mom:*"Raspberry Pi 4"*|mom:*"Raspberry Pi 5"*)
+    if [ ! -e "$DUAL_HDMI_DEFAULT_MARKER" ] && [ -f "$KIOSK_CONFIG" ]; then
+      # kiosk.json is in a kiosk-owned folder: edit it without following links.
+      python3 -I "$APP_DIR/scripts/kiosk-config-edit.py" dual-hdmi "$KIOSK_CONFIG" "$KIOSK_UID" "$KIOSK_GID"
+      install -d -m 0755 "$STATE_DIR"
+      touch "$DUAL_HDMI_DEFAULT_MARKER"
+    fi
+    ;;
+esac
 
 install -d -m 0755 -o "$KIOSK_USER" -g "$KIOSK_USER" "/home/$KIOSK_USER/.config/labwc" "/home/$KIOSK_USER/.config/openbox"
 LABWC_AUTOSTART="$APP_DIR/session/labwc-autostart"
