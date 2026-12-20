@@ -109,13 +109,7 @@ fi
 install -d -m 0755 /etc/cloud
 touch /etc/cloud/cloud-init.disabled
 
-# Keep a known, recoverable maintenance key on every kiosk. This also repairs
-# early images that were provisioned with a public key whose private half was
-# not retained on the maintenance Mac.
-if [ -s "$APP_DIR/config/kiosk-admin.pub" ]; then
-  install -d -m 0700 -o "$KIOSK_USER" -g "$KIOSK_USER" "/home/$KIOSK_USER/.ssh"
-  install -m 0600 -o "$KIOSK_USER" -g "$KIOSK_USER" "$APP_DIR/config/kiosk-admin.pub" "/home/$KIOSK_USER/.ssh/authorized_keys"
-fi
+# SSH access belongs to provisioning; updates never replace operator keys.
 
 # Keep HDMI enabled when a Samsung TV powers up slowly or briefly drops HPD.
 # EDID remains enabled so multi-profile Pis use the TV's preferred mode. The
@@ -189,31 +183,20 @@ with open(path, "w", encoding="utf-8") as handle:
 PY
 fi
 
-BROWSER_PACKAGE=
-MOM_PACKAGE=
+if [ "${KIOSK_PACKAGES_READY:-0}" != 1 ]; then
+  KIOSK_HARDWARE_PROFILE="$KIOSK_HARDWARE_PROFILE" KIOSK_USER="$KIOSK_USER" sh "$APP_DIR/scripts/install-required-packages.sh"
+fi
 # New installations include qrencode. Only repair an older installation
 # when HA confirms it actually needs enrollment. Never block updates on it.
 if [ -f /run/tv-kiosk-reporting/pair.html ] && ! command -v qrencode >/dev/null; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qrencode ||
     echo "QR tool unavailable; use the displayed device ID"
 fi
-if [ "$KIOSK_HARDWARE_PROFILE" = zero ] && ! command -v cog >/dev/null 2>&1; then
-  BROWSER_PACKAGE=cog
-elif [ "$KIOSK_HARDWARE_PROFILE" != zero ] && ! command -v chromium >/dev/null 2>&1; then
-  BROWSER_PACKAGE=chromium
-fi
 BAIAMONTE_EDGE_STAGE="/home/$KIOSK_USER/.config/tv-kiosk/baiamonte-cloudflare.env"
 BAIAMONTE_EDGE_ENV=/etc/tv-kiosk/baiamonte-cloudflare.env
 if [ -s "$BAIAMONTE_EDGE_STAGE" ]; then
   install -m 0600 -o root -g root "$BAIAMONTE_EDGE_STAGE" "$BAIAMONTE_EDGE_ENV"
   rm -f "$BAIAMONTE_EDGE_STAGE"
-fi
-if { [ "${KIOSK_VARIANT:-auto}" = mom ] || { [ "${KIOSK_VARIANT:-auto}" = baiamonte ] && [ -s "$BAIAMONTE_EDGE_ENV" ]; }; } && ! command -v nginx >/dev/null 2>&1; then
-  MOM_PACKAGE=nginx-light
-fi
-if ! command -v cec-ctl >/dev/null 2>&1 || ! command -v cec-client >/dev/null 2>&1 || ! command -v wtype >/dev/null 2>&1 || ! command -v labwc >/dev/null 2>&1 || ! command -v wlr-randr >/dev/null 2>&1 || ! command -v xdotool >/dev/null 2>&1 || ! command -v openvpn >/dev/null 2>&1 || ! dpkg-query -W -f='${Status}' network-manager-openvpn 2>/dev/null | grep -q 'install ok installed' || [ -n "$BROWSER_PACKAGE" ] || [ -n "$MOM_PACKAGE" ]; then
-  apt-get update
-  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cec-utils v4l-utils labwc network-manager-openvpn openvpn wlr-randr wtype xdotool $BROWSER_PACKAGE $MOM_PACKAGE
 fi
 
 # Pi Zero requires 2.4 GHz. Pi 4/5 kiosks prefer the less congested 5 GHz

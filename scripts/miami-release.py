@@ -168,11 +168,14 @@ def recover(folder, current):
     return commit
 
 
-def main(current):
+def main(current, pending=Path("/home/kiosk/.config/tv-kiosk/offline-update.pending")):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        pending = Path("/home/kiosk/.config/tv-kiosk/offline-update.pending")
-        for origin in (("offline",) if pending.exists() else (fleet.LOCAL, CLOUD, fleet.EDGE)):
+        try:
+            staged = stat.S_ISREG(pending.lstat().st_mode)
+        except OSError:
+            staged = False
+        for origin in (("offline",) if staged else (fleet.LOCAL, CLOUD, fleet.EDGE)):
             if origin == "offline":
                 try:
                     commit = offline_target(pending, folder, current)

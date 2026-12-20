@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,7 +44,44 @@ class AdminPageFixes(unittest.TestCase):
         server = load_server(self.tmp.name)
         self.assertFalse(server.check_credentials("é", "x"))
         self.assertFalse(server.check_credentials("admin", "pässword"))
-        self.assertTrue(server.check_credentials("admin", "admin"))
+        self.assertFalse(server.check_credentials("admin", "admin"))
+
+    def test_initial_admin_rotation_and_lockout(self):
+        server = load_server(self.tmp.name)
+        server.atomic_json_write(server.CREDENTIALS_PATH, server.password_record("admin", "admin"))
+        server.load_credentials(startup=True)
+        password = server.INITIAL_PASSWORD.read_text().strip()
+        self.assertNotEqual(password, "admin")
+        with patch.object(server.time, "monotonic", return_value=10):
+            for _ in range(5):
+                self.assertEqual(server.login_attempt("phone", "admin", "wrong"), 401)
+            self.assertEqual(server.login_attempt("phone", "admin", password), 429)
+            self.assertEqual(server.login_attempt("other", "admin", password), 200)
+        with patch.object(server.time, "monotonic", return_value=311):
+            self.assertEqual(server.login_attempt("phone", "admin", password), 200)
+
+    def test_negative_length_rejected_before_read(self):
+        server = load_server(self.tmp.name)
+        handler = object.__new__(server.Handler)
+        handler.headers = {"Content-Length": "-1"}
+        with self.assertRaises(ValueError):
+            handler.form()
+
+    def test_package_failure_precedes_merge_and_mom_skips_openvpn(self):
+        updater = (ROOT / "scripts/update-kiosk.sh").read_text()
+        self.assertLess(updater.index('sh -eu -c "$packages"'), updater.index("git merge --ff-only"))
+        package = (ROOT / "scripts/install-required-packages.sh").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            # No tools in PATH; fake apt only, never run a real install.
+            fake = Path(tmp) / "apt-get"
+            fake.write_text('#!/bin/sh\necho "$@"\n[ "$1" = update ]\n')
+            fake.chmod(0o700)
+            for variant in ("mom", "rahamin"):
+                result = subprocess.run(["/bin/sh", "-c", package], capture_output=True, text=True,
+                                        env={"KIOSK_VARIANT":variant, "PATH":tmp})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("install -y", result.stdout)
+                self.assertEqual("openvpn" in result.stdout, variant != "mom")
 
     def test_tv_keyboard_card_only_on_pi_zero(self):
         source = SERVER.read_text(encoding="utf-8")

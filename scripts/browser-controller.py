@@ -870,7 +870,7 @@ def boot_system():
     address = kiosk_badge_ipv4()
     data = {"model": hardware_model().split(" Rev ")[0] or "—",
             "network": "Local IP", "ip": address or "Not assigned",
-            "temp": "—", "ram": "—", "build": "1.3.5"}
+            "temp": "—", "ram": "—", "build": "1.3.6"}
     try:
         routes = Path("/proc/net/route").read_text().splitlines()[1:]
         default = min((row.split() for row in routes if row.split()[1] == "00000000"),

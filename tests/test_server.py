@@ -97,11 +97,17 @@ class KioskServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body), {"status": "ok", "name": "Pi TV Kiosk"})
 
-    def test_default_admin_login_and_change(self):
-        self.assertTrue(self.module.check_credentials("admin", "admin"))
-        self.module.change_credentials("admin", "captain", "new-secret", "new-secret")
+    def test_unique_admin_login_and_change(self):
+        self.module.load_credentials(startup=True)
+        initial = self.module.INITIAL_PASSWORD
+        self.assertEqual(initial.stat().st_mode & 0o777, 0o600)
+        password = initial.read_text().strip()
+        with self.assertRaises(ValueError):
+            self.module.change_credentials(password, "captain", "too-short", "too-short")
+        self.module.change_credentials(password, "captain", "new-long-secret", "new-long-secret")
+        self.assertFalse(initial.exists())
         self.assertFalse(self.module.check_credentials("admin", "admin"))
-        self.assertTrue(self.module.check_credentials("captain", "new-secret"))
+        self.assertTrue(self.module.check_credentials("captain", "new-long-secret"))
 
     def test_pi_tv_icon(self):
         status, body = self.get("/pi-tv-kiosk.svg")

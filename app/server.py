@@ -58,6 +58,11 @@ ZOOM_LEVELS = (50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200)
 SESSIONS = {}
 SESSION_LOCK = threading.Lock()
 FILE_LOCK = threading.Lock()
+LOGIN_LOCK = threading.Lock()
+LOGIN_FAILURES = {}
+LOGIN_WINDOW = 300
+LOGIN_LIMIT = 5
+INITIAL_PASSWORD = CREDENTIALS_PATH.with_name("initial-admin-password")
 
 
 def atomic_json_write(path, data):
@@ -193,20 +198,33 @@ def password_record(username, password):
     return {"username": username, "rounds": PASSWORD_ROUNDS, "salt": salt.hex(), "password_hash": digest.hex()}
 
 
-def load_credentials():
+def load_credentials(*, startup=False):
     with FILE_LOCK:
-        if not CREDENTIALS_PATH.exists():
-            atomic_json_write(CREDENTIALS_PATH, password_record("admin", "admin"))
-        with CREDENTIALS_PATH.open(encoding="utf-8") as handle:
-            return json.load(handle)
+        if CREDENTIALS_PATH.exists():
+            record = json.loads(CREDENTIALS_PATH.read_text(encoding="utf-8"))
+            if not startup or record["username"] != "admin" or not matches(record, "admin", "admin"):
+                return record
+        password = secrets.token_urlsafe(24)
+        record = password_record("admin", password)
+        INITIAL_PASSWORD.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", dir=INITIAL_PASSWORD.parent, delete=False) as f:
+            f.write(password + "\n")
+        os.replace(f.name, INITIAL_PASSWORD)
+        atomic_json_write(CREDENTIALS_PATH, record)
+        return record
 
 
-def check_credentials(username, password):
-    record = load_credentials()
+def matches(record, username, password):
     digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(record["salt"]), int(record["rounds"])).hex()
     # compare_digest rejects non-ASCII str values with TypeError; compare bytes.
     valid = (hmac.compare_digest(username.encode(), str(record["username"]).encode())
              and hmac.compare_digest(digest.encode(), str(record["password_hash"]).encode()))
+    return valid
+
+
+def check_credentials(username, password):
+    record = load_credentials()
+    valid = matches(record, username, password) and (username, password) != ("admin", "admin")
     # Transparently resize existing credentials after the next successful sign-in.
     # The username and password remain unchanged.
     if valid and int(record["rounds"]) != PASSWORD_ROUNDS:
@@ -215,18 +233,37 @@ def check_credentials(username, password):
     return valid
 
 
+def login_attempt(peer, username, password):
+    # Reserve an attempt before hashing so concurrent requests cannot bypass the limit.
+    with LOGIN_LOCK:
+        now = time.monotonic()
+        for address, attempts in list(LOGIN_FAILURES.items()):
+            attempts[:] = [t for t in attempts if t > now - LOGIN_WINDOW]
+            if not attempts:
+                del LOGIN_FAILURES[address]
+        if len(LOGIN_FAILURES.get(peer, ())) >= LOGIN_LIMIT or sum(map(len, LOGIN_FAILURES.values())) >= 50:
+            return 429
+        LOGIN_FAILURES.setdefault(peer, []).append(now)
+    if not check_credentials(username, password):
+        return 401
+    with LOGIN_LOCK:
+        LOGIN_FAILURES.pop(peer, None)
+    return 200
+
+
 def change_credentials(current_password, username, password, confirmation):
     current = load_credentials()
     if not check_credentials(current["username"], current_password):
         raise ValueError("Current password is incorrect")
     if not re.fullmatch(r"[A-Za-z0-9_.-]{3,32}", username):
         raise ValueError("Username must be 3–32 letters, numbers, dots, dashes, or underscores")
-    if len(password) < 5:
-        raise ValueError("New password must be at least 5 characters")
+    if len(password) < 12:
+        raise ValueError("New password must be at least 12 characters")
     if password != confirmation:
         raise ValueError("New passwords do not match")
     with FILE_LOCK:
         atomic_json_write(CREDENTIALS_PATH, password_record(username, password))
+        INITIAL_PASSWORD.unlink(missing_ok=True)
     with SESSION_LOCK:
         SESSIONS.clear()
 
@@ -811,7 +848,7 @@ def admin_page(config, session, message="", error=False, snapshot=None):
 {second_display}
 {resolution_controls}
 <section class="card"><div class="card-head"><span class="eyebrow">SERVER</span><h2>Local administration address</h2></div><div class="body grid"><label>Web port<input type="number" min="1024" max="65535" name="listen_port" value="{config['listen_port']}" required></label><p class="note">Port changes take effect after the Pi restarts. Keep 8999 unless another service requires it.</p></div></section><div class="actions"><a class="button secondary" href="/admin">Discard changes</a><button class="gold" type="submit">Save Pi TV Kiosk settings</button></div></form>
-<section class="card"><div class="card-head"><span class="eyebrow">SECURITY</span><h2>Administrator login</h2></div><div class="body"><form class="grid" method="post" action="/admin/credentials"><input type="hidden" name="csrf" value="{session['csrf']}"><label>New username<input name="username" value="{html.escape(session['username'], quote=True)}" required></label><label>Current password<input type="password" name="current_password" required></label><label>New password<input type="password" name="password" required></label><label>Confirm new password<input type="password" name="confirmation" required></label><div class="actions wide"><button type="submit">Change administrator login</button></div></form></div></section><footer>Pi TV Kiosk • Settings and password changes persist across Miami HA updates</footer></main>
+<section class="card"><div class="card-head"><span class="eyebrow">SECURITY</span><h2>Administrator login</h2></div><div class="body"><form class="grid" method="post" action="/admin/credentials"><input type="hidden" name="csrf" value="{session['csrf']}"><label>New username<input name="username" value="{html.escape(session['username'], quote=True)}" required></label><label>Current password<input type="password" name="current_password" required></label><label>New password (12+ characters)<input minlength="12" type="password" name="password" required></label><label>Confirm new password<input type="password" name="confirmation" minlength="12" required></label><div class="actions wide"><button type="submit">Change administrator login</button></div></form></div></section><footer>Pi TV Kiosk • Settings and password changes persist across Miami HA updates</footer></main>
 <script>
 const csrf={json.dumps(session['csrf'])};
 async function tvKeyboard(payload){{const result=document.getElementById('tv-keyboard-result');if(!result)return;result.textContent='Sending…';try{{const response=await fetch('/admin/keyboard',{{method:'POST',headers:{{'Content-Type':'application/x-www-form-urlencoded'}},body:new URLSearchParams({{csrf,...payload}})}});result.textContent=response.ok?'Sent to TV':'Could not send';}}catch(error){{result.textContent='Could not send';}}}}
@@ -888,8 +925,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def form(self):
         length = int(self.headers.get("Content-Length", "0"))
-        if length > 64 * 1024:
-            raise ValueError("Request is too large")
+        if not 0 <= length <= 64 * 1024 or self.headers.get("Transfer-Encoding"):
+            raise ValueError("Invalid request length")
         return {key: values[-1] for key, values in parse_qs(self.rfile.read(length).decode(), keep_blank_values=True).items()}
 
     def require_session(self):
@@ -978,7 +1015,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             form = self.form()
             if path == "/admin/login":
-                if check_credentials(form.get("username", ""), form.get("password", "")):
+                result = login_attempt(self.client_address[0], form.get("username", ""), form.get("password", ""))
+                if result == 429:
+                    self.reply(429, "text/html; charset=utf-8", login_page("Too many attempts. Try again in five minutes."))
+                elif result == 200:
                     token, _csrf = new_session(form["username"])
                     self.redirect("/admin", [("Set-Cookie", f"kiosk_session={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_TTL}")])
                 else:
@@ -1059,6 +1099,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     startup_config = load_config()
+    load_credentials(startup=True)
     port = int(startup_config.get("listen_port", os.environ.get("KIOSK_PORT", "8999")))
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     print(f"Pi TV Kiosk listening on http://0.0.0.0:{port}")

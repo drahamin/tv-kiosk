@@ -64,7 +64,10 @@ if [ "${KIOSK_APT_UPDATED:-0}" != 1 ]; then
   apt-get update
 fi
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-  avahi-daemon cec-utils git labwc lightdm network-manager network-manager-openvpn openvpn openssh-server pipewire pipewire-pulse python3 qrencode wireplumber wtype
+  avahi-daemon cec-utils git labwc lightdm network-manager openssh-server pipewire pipewire-pulse python3 qrencode wireplumber wtype
+if [ "$INSTALL_VARIANT" != mom ]; then
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends network-manager-openvpn openvpn
+fi
 if [ "$HARDWARE_PROFILE" = zero ]; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cog zram-tools
 else

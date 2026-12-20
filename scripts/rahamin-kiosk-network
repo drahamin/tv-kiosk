@@ -3,8 +3,10 @@
 
 import ipaddress
 import json
+import os
 import re
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -86,6 +88,32 @@ def apply_ip(connection, prefix, data, version):
         run("nmcli", "connection", "modify", connection, f"{family}.addresses", "", f"{family}.gateway", "", f"{family}.dns", "", f"{family}.ignore-auto-dns", "no")
 
 
+def save_psk(connection, password):
+    """Update only the security section of NetworkManager's persistent keyfile."""
+    uuid = run("nmcli", "-g", "connection.uuid", "connection", "show", connection).stdout.strip()
+    rows = run("nmcli", "-t", "--escape", "no", "-f", "UUID,FILENAME", "connection", "show").stdout.splitlines()
+    files = [Path(row.partition(":")[2]) for row in rows if row.partition(":")[0] == uuid]
+    if len(files) != 1 or files[0].parent != Path("/etc/NetworkManager/system-connections"):
+        raise ValueError("Expected a persistent Wi-Fi profile")
+    path = files[0]
+    if path.is_symlink() or not path.is_file() or path.stat().st_uid != 0:
+        raise ValueError("Invalid Wi-Fi profile")
+    if not password.isprintable():
+        raise ValueError("Invalid Wi-Fi password")
+    key = password.replace("\\", "\\\\").replace(" ", "\\s")
+    lines = path.read_text().splitlines()
+    start = lines.index("[wifi-security]") + 1
+    end = next((i for i in range(start, len(lines)) if lines[i].startswith("[")), len(lines))
+    lines[start:end] = ["psk=" + key] + [s for s in lines[start:end] if not s.startswith(("psk=", "psk-flags="))]
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=".pi-tv-", delete=False) as f:
+        f.write("\n".join(lines) + "\n")
+    try:
+        os.replace(f.name, path)
+    finally:
+        Path(f.name).unlink(missing_ok=True)
+    run("nmcli", "connection", "load", str(path))
+
+
 def apply(data):
     if not valid_hostname(data["hostname"]):
         raise ValueError("Invalid hostname")
@@ -117,7 +145,7 @@ def apply(data):
     else:
         run("nmcli", "connection", "modify", wifi, "802-11-wireless-security.key-mgmt", "wpa-psk")
         if data["wifi_password"]:
-            run("nmcli", "connection", "modify", wifi, "802-11-wireless-security.psk", data["wifi_password"])
+            save_psk(wifi, data["wifi_password"])
     apply_ip(wifi, "wifi_ipv4", data, 4)
     apply_ip(wifi, "wifi_ipv6", data, 6)
 

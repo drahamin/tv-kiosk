@@ -14,6 +14,18 @@ spec.loader.exec_module(client)
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_non_file_pending_does_not_block_signed_channel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pending = Path(tmp) / "pending"
+            link = Path(tmp) / "link"
+            pending.mkdir()
+            link.symlink_to(pending)
+            for path in (pending, link):
+                with patch.object(client, "fetch", return_value="a"*40) as fetch:
+                    client.main("a"*40, path)
+                    fetch.assert_called_once()
+                    self.assertTrue(path.exists())
+
     def test_recovery_after_all_regular_routes_only(self):
         with patch.object(client,"fetch",side_effect=OSError) as fetch, \
              patch.object(client,"recover",return_value="d"*40) as recover:

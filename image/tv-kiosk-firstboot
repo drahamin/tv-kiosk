@@ -42,7 +42,8 @@ case "$KIOSK_PASSWORD_STATE" in
     ;;
 esac
 install -d -m 0700 -o kiosk -g kiosk /home/kiosk/.ssh
-if [ -s /opt/tv-kiosk-bootstrap/config/kiosk-admin.pub ]; then
+if [ ! -e /home/kiosk/.ssh/authorized_keys ] && [ ! -L /home/kiosk/.ssh/authorized_keys ] &&
+   [ -s /opt/tv-kiosk-bootstrap/config/kiosk-admin.pub ]; then
   install -m 0600 -o kiosk -g kiosk \
     /opt/tv-kiosk-bootstrap/config/kiosk-admin.pub \
     /home/kiosk/.ssh/authorized_keys

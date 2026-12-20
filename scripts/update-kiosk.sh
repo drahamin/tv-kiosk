@@ -88,9 +88,16 @@ git merge-base --is-ancestor "$current" "$target" || {
   exit 1
 }
 
+# Install required dependencies from the verified target before changing HEAD.
+# A failed apt operation leaves the current checkout and services in place.
+packages=$(git show "$target:scripts/install-required-packages.sh")
+if ! sh -eu -c "$packages"; then
+  echo "Package preparation failed; retaining $current and retrying on next check" >&2
+  exit 1
+fi
 git merge --ff-only "$target"
 if [ -x "$APP_DIR/scripts/apply-system-config.sh" ]; then
-  "$APP_DIR/scripts/apply-system-config.sh"
+  KIOSK_PACKAGES_READY=1 "$APP_DIR/scripts/apply-system-config.sh"
 fi
 systemctl restart tv-kiosk-web.service
 KIOSK_UID=$(id -u kiosk)

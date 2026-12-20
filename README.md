@@ -89,9 +89,11 @@ including hidden SSIDs. A new image
 opens the setup screen on the TV and displays every detected IPv4 address, the
 `.local` address, and the admin URL. No keyboard is required.
 
-The initial administrator login is `admin` / `admin`. Change it after signing
-in, then enable **Setup complete** to start the playlist. Existing installations
-keep their current login and runtime settings during installs and GitHub updates.
+Use the credentials supplied with your private image. If none were provisioned
+or the old default was still in use, sign in over SSH as kiosk and read
+`~/.config/tv-kiosk/initial-admin-password` for the unique password for `admin`.
+Changing the password (12 characters minimum) removes that file. Five failed
+attempts from one address pause login for up to five minutes. Custom logins persist.
 
 ## Administration
 
