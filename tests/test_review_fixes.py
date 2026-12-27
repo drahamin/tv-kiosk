@@ -219,3 +219,34 @@ class FollowUpFixes(unittest.TestCase):
     def test_admin_rejects_non_ascii_wifi_password(self):
         source = SERVER.read_text(encoding="utf-8")
         self.assertIn('data["wifi_password"].isascii()', source)
+
+
+class LoginLimitPerAddress(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        for key in ("KIOSK_HARDWARE_PROFILE", "KIOSK_STATE_DIR", "KIOSK_CONFIG", "KIOSK_CREDENTIALS"):
+            os.environ.pop(key, None)
+
+    def test_failures_elsewhere_do_not_lock_out_the_administrator(self):
+        from unittest.mock import patch
+        server = load_server(self.tmp.name)
+        with patch.object(server, "check_credentials", side_effect=lambda u, p: p == "right"), \
+             patch.object(server.time, "monotonic", return_value=10):
+            for n in range(60):
+                for _ in range(5):
+                    self.assertEqual(server.login_attempt(f"10.0.0.{n}", "admin", "wrong"), 401)
+            self.assertEqual(server.login_attempt("10.0.1.1", "admin", "right"), 200)
+            self.assertEqual(server.login_attempt("10.0.0.1", "admin", "right"), 429)
+
+    def test_tracked_addresses_stay_bounded(self):
+        from unittest.mock import patch
+        server = load_server(self.tmp.name)
+        with patch.object(server, "LOGIN_TRACKED", 3), \
+             patch.object(server, "check_credentials", return_value=False), \
+             patch.object(server.time, "monotonic", side_effect=range(100, 200)):
+            for n in range(5):
+                server.login_attempt(f"10.0.0.{n}", "admin", "wrong")
+        self.assertEqual(sorted(server.LOGIN_FAILURES), ["10.0.0.2", "10.0.0.3", "10.0.0.4"])

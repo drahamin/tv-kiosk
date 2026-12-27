@@ -62,6 +62,8 @@ LOGIN_LOCK = threading.Lock()
 LOGIN_FAILURES = {}
 LOGIN_WINDOW = 300
 LOGIN_LIMIT = 5
+# Bounds memory only; never blocks other addresses.
+LOGIN_TRACKED = 4096
 INITIAL_PASSWORD = CREDENTIALS_PATH.with_name("initial-admin-password")
 
 
@@ -241,8 +243,12 @@ def login_attempt(peer, username, password):
             attempts[:] = [t for t in attempts if t > now - LOGIN_WINDOW]
             if not attempts:
                 del LOGIN_FAILURES[address]
-        if len(LOGIN_FAILURES.get(peer, ())) >= LOGIN_LIMIT or sum(map(len, LOGIN_FAILURES.values())) >= 50:
+        # Limit each address on its own. A shared cap would let failures from
+        # other addresses lock the administrator out.
+        if len(LOGIN_FAILURES.get(peer, ())) >= LOGIN_LIMIT:
             return 429
+        if peer not in LOGIN_FAILURES and len(LOGIN_FAILURES) >= LOGIN_TRACKED:
+            del LOGIN_FAILURES[min(LOGIN_FAILURES, key=lambda address: LOGIN_FAILURES[address][-1])]
         LOGIN_FAILURES.setdefault(peer, []).append(now)
     if not check_credentials(username, password):
         return 401
