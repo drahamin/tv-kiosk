@@ -135,8 +135,10 @@ class RootFileTrustFixes(unittest.TestCase):
             self.assertFalse(marker.exists())
             path.write_text("{}")
             refused = run(os.getuid()+1)
-            self.assertNotEqual(refused.returncode, 0)
+            # A refusal is reported and retried; it must not stop the rest of setup.
+            self.assertEqual(refused.returncode, 0)
             self.assertIn("kiosk.json not edited", refused.stderr)
+            self.assertIn("will retry", refused.stderr)
             self.assertFalse(marker.exists())
             self.assertEqual(run(os.getuid()).returncode, 0)
             self.assertTrue(marker.exists())
@@ -191,3 +193,60 @@ class RootFileTrustFixes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FollowUpFixes(unittest.TestCase):
+    def test_setup_screen_no_longer_offers_rejected_default_login(self):
+        source = SERVER.read_text(encoding="utf-8")
+        self.assertNotIn("admin / admin", source)
+        self.assertIn("initial-admin-password", source)
+
+    def test_refused_config_edit_does_not_abort_system_setup(self):
+        setup = (ROOT / "scripts" / "apply-system-config.sh").read_text(encoding="utf-8")
+        for line in setup.splitlines():
+            if "kiosk-config-edit.py" in line:
+                stripped = line.strip()
+                self.assertTrue(stripped.startswith("if ") or stripped.endswith("||"), line)
+        # Under set -eu, a command in an if-condition or before || does not exit.
+        script = 'set -eu\nif false; then :; else echo retry; fi\nfalse || echo warned\necho reached\n'
+        result = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+        self.assertEqual(result.stdout.split(), ["retry", "warned", "reached"])
+
+    def test_offline_upload_clears_invalid_pending_placeholder(self):
+        source = SERVER.read_text(encoding="utf-8")
+        self.assertIn("pending.is_symlink() or (pending.exists() and not pending.is_file())", source)
+
+    def test_admin_rejects_non_ascii_wifi_password(self):
+        source = SERVER.read_text(encoding="utf-8")
+        self.assertIn('data["wifi_password"].isascii()', source)
+
+
+class LoginLimitPerAddress(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        for key in ("KIOSK_HARDWARE_PROFILE", "KIOSK_STATE_DIR", "KIOSK_CONFIG", "KIOSK_CREDENTIALS"):
+            os.environ.pop(key, None)
+
+    def test_failures_elsewhere_do_not_lock_out_the_administrator(self):
+        from unittest.mock import patch
+        server = load_server(self.tmp.name)
+        with patch.object(server, "check_credentials", side_effect=lambda u, p: p == "right"), \
+             patch.object(server.time, "monotonic", return_value=10):
+            for n in range(60):
+                for _ in range(5):
+                    self.assertEqual(server.login_attempt(f"10.0.0.{n}", "admin", "wrong"), 401)
+            self.assertEqual(server.login_attempt("10.0.1.1", "admin", "right"), 200)
+            self.assertEqual(server.login_attempt("10.0.0.1", "admin", "right"), 429)
+
+    def test_tracked_addresses_stay_bounded(self):
+        from unittest.mock import patch
+        server = load_server(self.tmp.name)
+        with patch.object(server, "LOGIN_TRACKED", 3), \
+             patch.object(server, "check_credentials", return_value=False), \
+             patch.object(server.time, "monotonic", side_effect=range(100, 200)):
+            for n in range(5):
+                server.login_attempt(f"10.0.0.{n}", "admin", "wrong")
+        self.assertEqual(sorted(server.LOGIN_FAILURES), ["10.0.0.2", "10.0.0.3", "10.0.0.4"])

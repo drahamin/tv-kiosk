@@ -62,6 +62,8 @@ LOGIN_LOCK = threading.Lock()
 LOGIN_FAILURES = {}
 LOGIN_WINDOW = 300
 LOGIN_LIMIT = 5
+# Bounds memory only; never blocks other addresses.
+LOGIN_TRACKED = 4096
 INITIAL_PASSWORD = CREDENTIALS_PATH.with_name("initial-admin-password")
 
 
@@ -241,8 +243,12 @@ def login_attempt(peer, username, password):
             attempts[:] = [t for t in attempts if t > now - LOGIN_WINDOW]
             if not attempts:
                 del LOGIN_FAILURES[address]
-        if len(LOGIN_FAILURES.get(peer, ())) >= LOGIN_LIMIT or sum(map(len, LOGIN_FAILURES.values())) >= 50:
+        # Limit each address on its own. A shared cap would let failures from
+        # other addresses lock the administrator out.
+        if len(LOGIN_FAILURES.get(peer, ())) >= LOGIN_LIMIT:
             return 429
+        if peer not in LOGIN_FAILURES and len(LOGIN_FAILURES) >= LOGIN_TRACKED:
+            del LOGIN_FAILURES[min(LOGIN_FAILURES, key=lambda address: LOGIN_FAILURES[address][-1])]
         LOGIN_FAILURES.setdefault(peer, []).append(now)
     if not check_credentials(username, password):
         return 401
@@ -549,8 +555,9 @@ def validate_network_request(form):
         raise ValueError("Wi-Fi SSID must be 1–32 characters")
     if data["wifi_security"] not in ("wpa-psk", "open"):
         raise ValueError("Unknown Wi-Fi security mode")
-    if data["wifi_password"] and not 8 <= len(data["wifi_password"]) <= 63:
-        raise ValueError("Wi-Fi password must be 8–63 characters")
+    if data["wifi_password"] and not (8 <= len(data["wifi_password"]) <= 63
+                                      and data["wifi_password"].isascii() and data["wifi_password"].isprintable()):
+        raise ValueError("Wi-Fi password must be 8–63 standard keyboard characters")
     if data["wifi_mac_policy"] not in ("preserve", "permanent", "random"):
         raise ValueError("Unknown Wi-Fi MAC policy")
     for prefix in ("wifi_ipv4", "ethernet_ipv4"):
@@ -609,7 +616,7 @@ def setup_page(config):
     links = "".join(f'<div class="stat"><small>ADMIN ADDRESS</small><b>http://{html.escape(address)}:{port}/admin</b></div>' for address in addresses if ":" not in address)
     if not links:
         links = '<div class="stat"><small>NETWORK</small><b>Waiting for a DHCP address…</b></div>'
-    return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="10"><link rel="icon" type="image/svg+xml" href="/pi-tv-kiosk.svg"><title>Configure Pi TV Kiosk</title><style>html,body{{margin:0;min-height:100%;background:linear-gradient(135deg,#071219,#173640 60%,#35625d);color:white;font:22px/1.45 system-ui,sans-serif}}main{{max-width:1300px;margin:auto;padding:7vh 6vw}}.eyebrow{{color:#d3a94f;letter-spacing:.2em;font-size:15px;font-weight:900}}h1{{font:700 clamp(50px,7vw,92px)/1 Georgia,serif;margin:18px 0}}p{{color:#d7e5e3;max-width:1050px}}.steps{{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;margin:40px 0}}.step,.stat{{background:#fff;color:#15252a;border-radius:16px;padding:25px;box-shadow:0 15px 40px #0005}}.step b{{display:block;color:#1c5366;font-size:28px;margin-bottom:8px}}.addresses{{display:grid;grid-template-columns:repeat(2,1fr);gap:16px}}.stat small{{display:block;color:#627579;font-size:13px;font-weight:900;letter-spacing:.12em}}.stat b{{display:block;color:#17252a;font-size:25px;overflow-wrap:anywhere}}footer{{margin-top:35px;color:#b9cfcb}}@media(max-width:800px){{.steps,.addresses{{grid-template-columns:1fr}}}}</style></head><body><main><img src="/pi-tv-kiosk.svg" width="78" height="78" alt=""><span class="eyebrow">Miami Shores Residence • NO KEYBOARD REQUIRED</span><h1>Configure Pi TV Kiosk</h1><p>Ethernet and Wi‑Fi use DHCP automatically. Connect a phone or computer to the same network, then open one of the admin addresses shown below.</p><div class="steps"><div class="step"><b>1. Connect</b>Plug in Ethernet, or use either preloaded <strong>Home</strong> or <strong>Baiamonte</strong> Wi‑Fi.</div><div class="step"><b>2. Sign in</b>Open the admin page. New images begin with <strong>admin / admin</strong>.</div><div class="step"><b>3. Save</b>Configure the network and display, change the password, then save the settings.</div></div><div class="addresses">{links}<div class="stat"><small>HOSTNAME</small><b>http://{html.escape(snapshot['hostname'])}.local:{port}/admin</b></div></div><footer>This screen refreshes every 10 seconds and disappears after setup is saved.</footer></main></body></html>'''
+    return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="10"><link rel="icon" type="image/svg+xml" href="/pi-tv-kiosk.svg"><title>Configure Pi TV Kiosk</title><style>html,body{{margin:0;min-height:100%;background:linear-gradient(135deg,#071219,#173640 60%,#35625d);color:white;font:22px/1.45 system-ui,sans-serif}}main{{max-width:1300px;margin:auto;padding:7vh 6vw}}.eyebrow{{color:#d3a94f;letter-spacing:.2em;font-size:15px;font-weight:900}}h1{{font:700 clamp(50px,7vw,92px)/1 Georgia,serif;margin:18px 0}}p{{color:#d7e5e3;max-width:1050px}}.steps{{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;margin:40px 0}}.step,.stat{{background:#fff;color:#15252a;border-radius:16px;padding:25px;box-shadow:0 15px 40px #0005}}.step b{{display:block;color:#1c5366;font-size:28px;margin-bottom:8px}}.addresses{{display:grid;grid-template-columns:repeat(2,1fr);gap:16px}}.stat small{{display:block;color:#627579;font-size:13px;font-weight:900;letter-spacing:.12em}}.stat b{{display:block;color:#17252a;font-size:25px;overflow-wrap:anywhere}}footer{{margin-top:35px;color:#b9cfcb}}@media(max-width:800px){{.steps,.addresses{{grid-template-columns:1fr}}}}</style></head><body><main><img src="/pi-tv-kiosk.svg" width="78" height="78" alt=""><span class="eyebrow">Miami Shores Residence • NO KEYBOARD REQUIRED</span><h1>Configure Pi TV Kiosk</h1><p>Ethernet and Wi‑Fi use DHCP automatically. Connect a phone or computer to the same network, then open one of the admin addresses shown below.</p><div class="steps"><div class="step"><b>1. Connect</b>Plug in Ethernet, or use either preloaded <strong>Home</strong> or <strong>Baiamonte</strong> Wi‑Fi.</div><div class="step"><b>2. Sign in</b>Open the admin page and use the login supplied with this image. Without one, read <strong>~/.config/tv-kiosk/initial-admin-password</strong> over SSH; the username is <strong>admin</strong>.</div><div class="step"><b>3. Save</b>Configure the network and display, change the password, then save the settings.</div></div><div class="addresses">{links}<div class="stat"><small>HOSTNAME</small><b>http://{html.escape(snapshot['hostname'])}.local:{port}/admin</b></div></div><footer>This screen refreshes every 10 seconds and disappears after setup is saved.</footer></main></body></html>'''
 
 
 def stat_card(label, value, key=""):
@@ -993,11 +1000,20 @@ class Handler(BaseHTTPRequestHandler):
             current = run_command(["git","-c",f"safe.directory={ROOT}","-C",str(ROOT),"rev-parse","HEAD"])
             if commit == current:
                 return self.reply(409,"text/plain","Already installed.")
+            pending = STATE_DIR/"offline-update.pending"
+            # The updater skips a pending name that isn't a regular file but
+            # leaves it in place, which would refuse every upload after it.
+            # This folder is the kiosk account's own, so clear it here.
+            if pending.is_symlink() or (pending.exists() and not pending.is_file()):
+                if pending.is_dir() and not pending.is_symlink():
+                    pending.rmdir()
+                else:
+                    pending.unlink()
             with tempfile.NamedTemporaryFile(dir=STATE_DIR) as tmp:
                 tmp.write(blob)
                 tmp.flush()
                 os.fsync(tmp.fileno())
-                os.link(tmp.name,STATE_DIR/"offline-update.pending")
+                os.link(tmp.name,pending)
             if not ACTION_REQUEST_PATH.exists():
                 atomic_text_write(ACTION_REQUEST_PATH,"force-update\n")
             return self.reply(202,"text/plain",f"Verified {commit[:7]}. Queued for forward-only installation. Refresh to check the result.")

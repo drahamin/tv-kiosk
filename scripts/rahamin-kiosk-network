@@ -15,7 +15,8 @@ STATUS = Path("/home/kiosk/.config/tv-kiosk/network-status.json")
 
 
 def run(*args, check=True):
-    return subprocess.run(args, check=check, capture_output=True, text=True, timeout=30)
+    return subprocess.run(args, check=check, capture_output=True, text=True, timeout=30,
+                          env=dict(os.environ, LC_ALL="C"))
 
 
 def valid_hostname(value):
@@ -88,30 +89,52 @@ def apply_ip(connection, prefix, data, version):
         run("nmcli", "connection", "modify", connection, f"{family}.addresses", "", f"{family}.gateway", "", f"{family}.dns", "", f"{family}.ignore-auto-dns", "no")
 
 
+NM_CONNECTIONS = Path("/etc/NetworkManager/system-connections")
+
+
 def save_psk(connection, password):
     """Update only the security section of NetworkManager's persistent keyfile."""
+    # WPA passphrases are 8-63 ASCII characters; NetworkManager drops a profile
+    # whose keyfile it cannot parse, which would leave a headless kiosk offline.
+    if not (8 <= len(password) <= 63 and password.isascii() and password.isprintable()):
+        raise ValueError("Invalid Wi-Fi password")
+    uuid, path = profile_file(connection)
+    key = password.replace("\\", "\\\\").replace(" ", "\\s")
+    original = path.read_bytes()
+    lines = original.decode().splitlines()
+    start = lines.index("[wifi-security]") + 1
+    end = next((i for i in range(start, len(lines)) if lines[i].startswith("[")), len(lines))
+    lines[start:end] = ["psk=" + key] + [s for s in lines[start:end] if not s.startswith(("psk=", "psk-flags="))]
+    replace_profile(path, ("\n".join(lines) + "\n").encode())
+    try:
+        run("nmcli", "connection", "load", str(path))
+        run("nmcli", "-g", "connection.uuid", "connection", "show", "uuid", uuid)
+    except (OSError, subprocess.SubprocessError):
+        replace_profile(path, original)
+        run("nmcli", "connection", "load", str(path), check=False)
+        raise ValueError("NetworkManager rejected the Wi-Fi password") from None
+
+
+def profile_file(connection):
     uuid = run("nmcli", "-g", "connection.uuid", "connection", "show", connection).stdout.strip()
     rows = run("nmcli", "-t", "--escape", "no", "-f", "UUID,FILENAME", "connection", "show").stdout.splitlines()
     files = [Path(row.partition(":")[2]) for row in rows if row.partition(":")[0] == uuid]
-    if len(files) != 1 or files[0].parent != Path("/etc/NetworkManager/system-connections"):
+    if len(files) != 1 or files[0].parent != NM_CONNECTIONS:
         raise ValueError("Expected a persistent Wi-Fi profile")
     path = files[0]
     if path.is_symlink() or not path.is_file() or path.stat().st_uid != 0:
         raise ValueError("Invalid Wi-Fi profile")
-    if not password.isprintable():
-        raise ValueError("Invalid Wi-Fi password")
-    key = password.replace("\\", "\\\\").replace(" ", "\\s")
-    lines = path.read_text().splitlines()
-    start = lines.index("[wifi-security]") + 1
-    end = next((i for i in range(start, len(lines)) if lines[i].startswith("[")), len(lines))
-    lines[start:end] = ["psk=" + key] + [s for s in lines[start:end] if not s.startswith(("psk=", "psk-flags="))]
-    with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=".pi-tv-", delete=False) as f:
-        f.write("\n".join(lines) + "\n")
+    return uuid, path
+
+
+def replace_profile(path, content):
+    f = tempfile.NamedTemporaryFile("wb", dir=path.parent, prefix=".pi-tv-", delete=False)
     try:
+        with f:
+            f.write(content)
         os.replace(f.name, path)
     finally:
         Path(f.name).unlink(missing_ok=True)
-    run("nmcli", "connection", "load", str(path))
 
 
 def apply(data):
@@ -121,16 +144,44 @@ def apply(data):
         raise ValueError("Wi-Fi SSID must be 1–32 characters")
     if data["wifi_security"] not in ("wpa-psk", "open"):
         raise ValueError("Invalid Wi-Fi security")
-    if data["wifi_password"] and not 8 <= len(data["wifi_password"]) <= 63:
+    if data["wifi_password"] and not (8 <= len(data["wifi_password"]) <= 63
+                                      and data["wifi_password"].isascii() and data["wifi_password"].isprintable()):
         raise ValueError("Wi-Fi password must be 8–63 characters")
     if data["wifi_mac_policy"] not in ("preserve", "permanent", "random"):
         raise ValueError("Invalid Wi-Fi MAC policy")
     for prefix, version in (("wifi_ipv4", 4), ("wifi_ipv6", 6), ("ethernet_ipv4", 4), ("ethernet_ipv6", 6)):
         validate_ip_settings(prefix, data, version)
 
-    run("hostnamectl", "set-hostname", data["hostname"])
     wifi_device = device_for("wifi", "wlan0")
     wifi = connection_for(wifi_device, "Rahamin WiFi", "wifi")
+    configure_wifi(wifi, wifi_device, data)
+    run("hostnamectl", "set-hostname", data["hostname"])
+    configure_ethernet(data)
+
+
+def configure_wifi(wifi, device, data):
+    # nmcli modify persists each change immediately, before save_psk runs.
+    uuid, path = profile_file(wifi)
+    original = path.read_bytes()
+    active = run("nmcli", "-g", "UUID", "connection", "show", "--active").stdout.splitlines()
+    radio = run("nmcli", "-t", "-f", "WIFI", "general").stdout.strip()
+    if radio not in ("enabled", "disabled"):
+        raise ValueError("Cannot determine Wi-Fi radio state")
+    try:
+        modify_wifi(uuid, data)
+        run("nmcli", "radio", "wifi", "on" if data["wifi_enabled"] else "off")
+        if data["wifi_enabled"]:
+            run("nmcli", "connection", "up", "uuid", uuid, "ifname", device)
+    except Exception:
+        replace_profile(path, original)
+        run("nmcli", "connection", "load", str(path))
+        run("nmcli", "radio", "wifi", "on" if radio == "enabled" else "off")
+        if uuid in active:
+            run("nmcli", "connection", "up", "uuid", uuid, "ifname", device)
+        raise
+
+
+def modify_wifi(wifi, data):
     # Home and Baiamonte may be configured as hidden SSIDs. Active probing also
     # works when those networks are visible and lets an unattended kiosk recover
     # after an access point changes its broadcast setting.
@@ -149,6 +200,7 @@ def apply(data):
     apply_ip(wifi, "wifi_ipv4", data, 4)
     apply_ip(wifi, "wifi_ipv6", data, 6)
 
+def configure_ethernet(data):
     ethernet_device = device_for("ethernet", "eth0")
     ethernet = connection_for(ethernet_device, "Rahamin Ethernet", "ethernet")
     run("nmcli", "connection", "modify", ethernet, "connection.autoconnect", "yes" if data["ethernet_enabled"] else "no")
@@ -157,9 +209,6 @@ def apply(data):
     if not data["ethernet_enabled"]:
         run("nmcli", "connection", "down", ethernet, check=False)
 
-    run("nmcli", "radio", "wifi", "on" if data["wifi_enabled"] else "off")
-    if data["wifi_enabled"]:
-        run("nmcli", "connection", "up", wifi)
     if data["ethernet_enabled"]:
         run("nmcli", "connection", "up", ethernet, check=False)
 
