@@ -42,3 +42,63 @@ class NetworkHelperTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SavePskTests(unittest.TestCase):
+    KEYFILE = "[connection]\nid=Home\nuuid=u-1\ntype=wifi\n\n[wifi-security]\nkey-mgmt=wpa-psk\npsk=oldpassword\n\n[ipv4]\nmethod=auto\n"
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.tmp.name)
+        self.path = self.folder / "Home.nmconnection"
+        self.path.write_text(self.KEYFILE)
+        self.original_dir = helper.NM_CONNECTIONS
+        helper.NM_CONNECTIONS = self.folder
+
+    def tearDown(self):
+        helper.NM_CONNECTIONS = self.original_dir
+        self.tmp.cleanup()
+
+    def fake_run(self, fail_load=False):
+        import subprocess
+        from types import SimpleNamespace
+
+        def run(*args, check=True):
+            if args[:3] == ("nmcli", "-g", "connection.uuid") and args[-1] == "Home":
+                return SimpleNamespace(stdout="u-1\n")
+            if "UUID,FILENAME" in args:
+                return SimpleNamespace(stdout=f"u-1:{self.path}\n")
+            if args[:3] == ("nmcli", "connection", "load") and fail_load and check:
+                raise subprocess.CalledProcessError(1, args)
+            return SimpleNamespace(stdout="u-1\n")
+        return run
+
+    def test_rejects_passwords_networkmanager_cannot_store(self):
+        from unittest.mock import patch
+        with patch.object(helper, "run", side_effect=AssertionError("no nmcli calls")):
+            for bad in ("short", "é" * 10, "x" * 64, "tab\tinside1"):
+                with self.assertRaises(ValueError, msg=bad):
+                    helper.save_psk("Home", bad)
+        self.assertEqual(self.path.read_text(), self.KEYFILE)
+
+    def test_writes_escaped_psk(self):
+        from unittest.mock import patch
+        if self.path.stat().st_uid != 0:
+            self.skipTest("keyfile ownership check needs root")
+        with patch.object(helper, "run", side_effect=self.fake_run()):
+            helper.save_psk("Home", "new pass\\word")
+        text = self.path.read_text()
+        self.assertIn("psk=new\\spass\\\\word", text)
+        self.assertNotIn("oldpassword", text)
+        self.assertIn("[ipv4]\nmethod=auto", text)
+
+    def test_restores_previous_profile_when_load_fails(self):
+        from unittest.mock import patch
+        if self.path.stat().st_uid != 0:
+            self.skipTest("keyfile ownership check needs root")
+        with patch.object(helper, "run", side_effect=self.fake_run(fail_load=True)):
+            with self.assertRaises(ValueError):
+                helper.save_psk("Home", "a-valid-password")
+        self.assertEqual(self.path.read_text(), self.KEYFILE)
+        self.assertEqual(oct(self.path.stat().st_mode & 0o777), "0o600")

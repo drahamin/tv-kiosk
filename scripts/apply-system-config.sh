@@ -240,9 +240,13 @@ case "${KIOSK_VARIANT:-auto}:$HARDWARE_MODEL" in
   rahamin:*"Raspberry Pi 4"*|rahamin:*"Raspberry Pi 5"*|mom:*"Raspberry Pi 4"*|mom:*"Raspberry Pi 5"*)
     if [ ! -e "$DUAL_HDMI_DEFAULT_MARKER" ] && [ -f "$KIOSK_CONFIG" ]; then
       # kiosk.json is in a kiosk-owned folder: edit it without following links.
-      python3 -I "$APP_DIR/scripts/kiosk-config-edit.py" dual-hdmi "$KIOSK_CONFIG" "$KIOSK_UID" "$KIOSK_GID"
-      install -d -m 0755 "$STATE_DIR"
-      touch "$DUAL_HDMI_DEFAULT_MARKER"
+      # A refused edit is retried next run; it must not stop the rest of setup.
+      if python3 -I "$APP_DIR/scripts/kiosk-config-edit.py" dual-hdmi "$KIOSK_CONFIG" "$KIOSK_UID" "$KIOSK_GID"; then
+        install -d -m 0755 "$STATE_DIR"
+        touch "$DUAL_HDMI_DEFAULT_MARKER"
+      else
+        echo "Second display default not applied; will retry" >&2
+      fi
     fi
     ;;
 esac
@@ -325,7 +329,8 @@ elif [ "${KIOSK_VARIANT:-auto}" = baiamonte ] && [ -s "$BAIAMONTE_EDGE_ENV" ]; t
   /usr/local/sbin/rahamin-kiosk-baiamonte-edge
   if [ -f "$KIOSK_CONFIG" ]; then
     # Points enabled local Baiamonte pages at http://127.0.0.1:18101.
-    python3 -I "$APP_DIR/scripts/kiosk-config-edit.py" baiamonte-edge "$KIOSK_CONFIG" "$KIOSK_UID" "$KIOSK_GID"
+    python3 -I "$APP_DIR/scripts/kiosk-config-edit.py" baiamonte-edge "$KIOSK_CONFIG" "$KIOSK_UID" "$KIOSK_GID" ||
+      echo "Baiamonte page addresses not updated; will retry" >&2
   fi
 elif [ -s /etc/tv-kiosk/cloudconnexa-baiamonte-dashboard.ovpn ]; then
   systemctl enable --now tv-kiosk-cloudconnexa.service >/dev/null
