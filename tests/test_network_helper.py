@@ -82,11 +82,41 @@ class SavePskTests(unittest.TestCase):
                     helper.save_psk("Home", bad)
         self.assertEqual(self.path.read_text(), self.KEYFILE)
 
+    def test_wifi_transaction(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        import subprocess
+        for failure in ("modify", "activate", None):
+            with self.subTest(failure=failure):
+                self.path.write_text(self.KEYFILE)
+                activations = []
+                def modify(uuid, data):
+                    self.path.write_text("ssid=new\npsk=new-secret\n")
+                    if failure == "modify":
+                        raise ValueError("edit failed")
+                def run(*args):
+                    if "up" in args:
+                        activations.append(self.path.read_text())
+                        if failure == "activate" and len(activations)==1:
+                            raise subprocess.TimeoutExpired(args, 30)
+                    return SimpleNamespace(stdout="enabled" if "WIFI" in args else "u-1")
+                with patch.object(helper, "profile_file", return_value=("u-1", self.path)), \
+                     patch.object(helper, "modify_wifi", side_effect=modify), \
+                     patch.object(helper, "run", side_effect=run):
+                    if failure:
+                        with self.assertRaises((ValueError, subprocess.TimeoutExpired)):
+                            helper.configure_wifi("Home","wlan0",dict(wifi_enabled=True))
+                        self.assertEqual(self.path.read_text(),self.KEYFILE)
+                        self.assertEqual(activations[-1],self.KEYFILE)
+                        self.assertEqual(self.path.stat().st_mode & 0o777,0o600)
+                    else:
+                        helper.configure_wifi("Home","wlan0",dict(wifi_enabled=True))
+                        self.assertEqual(activations,["ssid=new\npsk=new-secret\n"])
+
     def test_writes_escaped_psk(self):
         from unittest.mock import patch
-        if self.path.stat().st_uid != 0:
-            self.skipTest("keyfile ownership check needs root")
-        with patch.object(helper, "run", side_effect=self.fake_run()):
+        with patch.object(helper, "profile_file", return_value=("u-1", self.path)), \
+             patch.object(helper, "run", side_effect=self.fake_run()):
             helper.save_psk("Home", "new pass\\word")
         text = self.path.read_text()
         self.assertIn("psk=new\\spass\\\\word", text)
@@ -95,9 +125,8 @@ class SavePskTests(unittest.TestCase):
 
     def test_restores_previous_profile_when_load_fails(self):
         from unittest.mock import patch
-        if self.path.stat().st_uid != 0:
-            self.skipTest("keyfile ownership check needs root")
-        with patch.object(helper, "run", side_effect=self.fake_run(fail_load=True)):
+        with patch.object(helper, "profile_file", return_value=("u-1", self.path)), \
+             patch.object(helper, "run", side_effect=self.fake_run(fail_load=True)):
             with self.assertRaises(ValueError):
                 helper.save_psk("Home", "a-valid-password")
         self.assertEqual(self.path.read_text(), self.KEYFILE)
