@@ -54,6 +54,36 @@ for (let launch=0; launch<2; launch++) {
 }
 """], check=True, timeout=5)
 
+    @patch.object(controller,"STEADY_DISPLAY_ID","TEST7500")
+    def test_frame_aircraft_only_in_known_frame(self):
+        url=controller.sites.LOCAL["miami"]
+        items=[dict(type="page",url=url,webSocketDebuggerUrl="ws://main"),
+               dict(type="iframe",url=controller.sites.LOCAL["adsb"],webSocketDebuggerUrl="ws://air"),
+               dict(type="iframe",url=controller.sites.LOCAL["adsb"]+"-other",webSocketDebuggerUrl="ws://other")]
+        with patch.object(controller,"devtools",return_value=items),patch.object(controller,"websocket_command") as ws:
+            controller.show_kiosk_badge({},url,"TEST7500")
+            self.assertEqual([c.args[0] for c in ws.call_args_list],["ws://air","ws://main"])
+            ws.reset_mock()
+            controller.show_kiosk_badge({},url,"OTHER")
+            self.assertEqual([c.args[0] for c in ws.call_args_list],["ws://main"])
+
+    @patch.object(controller,"STEADY_DISPLAY_ID","TEST7500")
+    def test_frame_secondary_only(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(controller,"STATE_DIR",Path(tmp)), patch.object(
+                controller,"kiosk_badge_id",return_value="TEST7500") as badge, patch.object(
+                controller,"display_size",return_value=(3840,2160)) as size, patch.object(controller.subprocess,"Popen") as popen:
+            for role,dual,expected in [("primary",True,False),("secondary",True,True),("secondary",False,False)]:
+                controller.launch_chromium(role=role,dual=dual)
+                self.assertEqual("--disable-gpu" in popen.call_args.args[0],expected)
+                self.assertEqual("--disable-gpu-rasterization" in popen.call_args.args[0],role=="primary" and dual)
+            size.return_value=(1920,1080)
+            controller.launch_chromium(role="secondary",dual=True)
+            self.assertNotIn("--disable-gpu",popen.call_args.args[0])
+            badge.return_value="OTHER"
+            size.return_value=(3840,2160)
+            controller.launch_chromium(role="secondary",dual=True)
+            self.assertNotIn("--disable-gpu",popen.call_args.args[0])
+
     def test_motion_on_both_outputs(self):
         for model,choice,reduced in [(4,"auto",False),(5,"auto",False),(3,"auto",True),
                                      (4,"reduced",True),(3,"full",False)]:
@@ -137,7 +167,7 @@ for (let launch=0; launch<2; launch++) {
         def targets(path,port):
             return [dict(type="page",url=first.url,webSocketDebuggerUrl="ws://test")]
         with patch.object(controller,"preferred_route",side_effect=local.get), \
-             patch.object(controller,"tv_available",return_value=True) as ready, \
+             patch.object(controller,"rotation_available",return_value=True) as ready, \
              patch.object(controller,"devtools",side_effect=targets), \
              patch.object(controller,"websocket_command") as ws:
             self.assertEqual(first.tick(9222,0),local["baiamonte"])
@@ -156,6 +186,12 @@ for (let launch=0; launch<2; launch++) {
         self.assertEqual(sites.normalize(cfg),cfg)
         r=controller.CombinedRotation()
         self.assertEqual([r.complete([1,["only"],0,False,35],t) for t in (0,34,35)],[False,False,True])
+
+    @patch.object(controller,"STEADY_DISPLAY_ID","TEST7500")
+    def test_steady_rendering_is_board_specific(self):
+        self.assertTrue(controller.dashboard_watch("TEST7500").startswith("window.__pitvSteady=true;"))
+        for other in (None, "OTHER001", "Test room"):
+            self.assertEqual(controller.dashboard_watch(other), controller.OUTAGE_WATCH)
 
     def test_badge_identifier_is_stable_and_distinguishes_boards(self):
         with tempfile.TemporaryDirectory() as directory:

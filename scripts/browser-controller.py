@@ -321,6 +321,30 @@ CURSOR_GUARD = """(() => {
 })();\n"""
 
 
+DASHBOARD_ORIGINS = {dashboard_origin(url) for site in ("miami", "baiamonte") for url in sites.routes(site)}
+try:
+    OUTAGE_WATCH = (ROOT / "app" / "estate-outage.js").read_text(encoding="utf-8")
+    OUTAGE_WATCH = "window.__pitvOrigins=" + json.dumps({
+        name: [dashboard_origin(url) for url in sites.routes(name)] for name in sites.PAIR
+    }) + ";" + OUTAGE_WATCH
+except OSError:
+    OUTAGE_WATCH = ""
+try:
+    FRAME_AIRCRAFT = (ROOT / "app" / "frame-aircraft.js").read_text(encoding="utf-8")
+    FRAME_AIRCRAFT = "window.__pitvAircraftURL=" + json.dumps(sites.LOCAL["adsb"]) + ";" + FRAME_AIRCRAFT
+except OSError:
+    FRAME_AIRCRAFT = ""
+
+
+STEADY_DISPLAY_ID = os.environ.get("PITV_STEADY_DISPLAY_ID", "").strip().upper()
+
+
+def dashboard_watch(device_id):
+    # The Frame runs two 4K outputs on one Pi. Scope this exception to its
+    # stable display ID, not a mutable room name or the fleet motion setting.
+    return ("window.__pitvSteady=true;" if STEADY_DISPLAY_ID and device_id == STEADY_DISPLAY_ID else "") + OUTAGE_WATCH
+
+
 def show_kiosk_badge(config, url, device_id, port=DEBUG_PORT, local_ip=None):
     origin = dashboard_origin(url)
     if not origin or not device_id:
@@ -330,12 +354,21 @@ def show_kiosk_badge(config, url, device_id, port=DEBUG_PORT, local_ip=None):
     if local_ip:
         label += f" · {local_ip}"
     try:
-        targets = [item for item in devtools("/json/list", timeout=1, port=port)
-                   if item.get("type") == "page"]
+        items = devtools("/json/list", timeout=1, port=port)
+        targets = [item for item in items if item.get("type") == "page"]
         if len(targets) != 1 or dashboard_origin(targets[0].get("url", "")) != origin:
             return False
+        if device_id == STEADY_DISPLAY_ID and origin in DASHBOARD_ORIGINS and FRAME_AIRCRAFT:
+            for frame in items:
+                if frame.get("type") == "iframe" and frame.get("url", "").split("?")[0] == sites.LOCAL["adsb"]:
+                    try:
+                        websocket_command(frame["webSocketDebuggerUrl"], "Runtime.evaluate",
+                                          {"expression": FRAME_AIRCRAFT}, timeout=0.4)
+                    except (OSError, ValueError, RuntimeError, KeyError):
+                        pass  # A rotating map may have just closed.
+        watch = dashboard_watch(device_id) if origin in DASHBOARD_ORIGINS else ""
         result = websocket_command(targets[0]["webSocketDebuggerUrl"], "Runtime.evaluate",
-                                   {"expression": CURSOR_GUARD + badge_expression(origin, label), "returnByValue": True}, timeout=1)
+                                   {"expression": CURSOR_GUARD + watch + "\n" + badge_expression(origin, label), "returnByValue": True}, timeout=1)
         return result.get("result", {}).get("value") == label
     except (OSError, URLError, ValueError, RuntimeError, KeyError, TypeError):
         return False
@@ -540,6 +573,30 @@ def publish_tiles(monitors):
         pass
 
 
+def rotation_available(url, site):
+    """A cached HTML shell can still return 200 while the site is offline."""
+    if url not in sites.routes(site) or not tv_available(url, site):
+        return False
+    parsed = urlparse(url)
+    conn = HTTPConnection(parsed.hostname, parsed.port, timeout=4)
+    try:
+        endpoint = "/api/playlist" if site == "miami" else "/api/display-data"
+        conn.request("GET", endpoint, headers={"Accept": "application/json", "Cache-Control": "no-cache"})
+        with conn.getresponse() as response:
+            if response.status != 200:
+                return False
+            data = json.loads(response.read(8 * 1024 * 1024))
+            if not isinstance(data, dict):
+                return False
+            if site == "miami":
+                return isinstance(data.get("pages"), list) and bool(data["pages"])
+            return isinstance(data.get("display"), dict) and bool(data["display"])
+    except (HTTPException, OSError, ValueError, RecursionError):
+        return False
+    finally:
+        conn.close()
+
+
 class CombinedRotation:
     """One dashboard per HDMI at a time. Observe its own enabled tile list."""
     def __init__(self):
@@ -580,7 +637,7 @@ class CombinedRotation:
             self.probe_at = now + 60
             for site in (self.site, other):
                 url = preferred_route(site)
-                if tv_available(url, site):
+                if rotation_available(url, site):
                     if url != self.url:
                         self.site, self.url, self.document = site, url, None
                         return url
@@ -597,7 +654,7 @@ class CombinedRotation:
                 sample = result.get("result",{}).get("value")
                 if sample and self.complete(sample,now):
                     url = preferred_route(other)
-                    if tv_available(url,other):
+                    if rotation_available(url,other):
                         self.site,self.url,self.document = other,url,None
                         self.probe_at = now + 60
         except (OSError, RuntimeError, KeyError, ValueError, TypeError):
@@ -870,7 +927,7 @@ def boot_system():
     address = kiosk_badge_ipv4()
     data = {"model": hardware_model().split(" Rev ")[0] or "—",
             "network": "Local IP", "ip": address or "Not assigned",
-            "temp": "—", "ram": "—", "build": "1.3.7"}
+            "temp": "—", "ram": "—", "build": "1.3.8"}
     try:
         routes = Path("/proc/net/route").read_text().splitlines()[1:]
         default = min((row.split() for row in routes if row.split()[1] == "00000000"),
@@ -896,7 +953,7 @@ def boot_system():
     return data
 
 
-def boot_status(port, stage):
+def boot_status(port, stage, offline_url=None):
     """Only the bundled splash may receive device data. Never block navigation on it."""
     try:
         target = next((t for t in devtools("/json/list", port=port, timeout=.5)
@@ -906,6 +963,11 @@ def boot_status(port, stage):
         data = dict(boot_system(), stage=stage, hostname=socket.gethostname())
         expression = ("location.href.split('?')[0] === " + json.dumps(BOOT_URI)
                       + " && window.updateBoot?.(" + json.dumps(data) + ")")
+        site = dashboard_origin(offline_url) if offline_url else None
+        if site in DASHBOARD_ORIGINS:
+            expression += (";if(location.href.split('?')[0]===" + json.dumps(BOOT_URI)
+                           + "){window.__pitvStandby=" + json.dumps(site)
+                           + ";window.__pitvLastCheck=Date.now();" + dashboard_watch(kiosk_badge_id()) + "\n}")
         websocket_command(target["webSocketDebuggerUrl"], "Runtime.evaluate",
                           {"expression": expression}, timeout=.5)
     except (OSError, HTTPException, ValueError, KeyError, RuntimeError, TypeError):
@@ -918,7 +980,7 @@ def wait_for_page(url, process):
         candidate = resolved_dashboard_url(url)
         if page_reachable(candidate):
             return candidate
-        boot_status(DEBUG_PORT, f"Dashboard unavailable · Retrying in {PAGE_RETRY_SECONDS} seconds")
+        boot_status(DEBUG_PORT, f"Dashboard unavailable · Retrying in {PAGE_RETRY_SECONDS} seconds", candidate)
         print(f"Page unavailable; retrying in {PAGE_RETRY_SECONDS} seconds: {candidate}", flush=True)
         time.sleep(PAGE_RETRY_SECONDS)
         boot_status(DEBUG_PORT, "Checking the dashboard…")
@@ -1449,6 +1511,8 @@ def launch_chromium(zoom_percent=100, audio_enabled=True, hardware_profile=None,
     start_url = url or f"{(ROOT / 'session' / 'boot.html').as_uri()}?profile={quote(profile_name)}&variant={quote(KIOSK_VARIANT)}"
     if dual:
         command.append(f"--app={start_url}")
+        if STEADY_DISPLAY_ID and (width, height) == (3840, 2160) and kiosk_badge_id() == STEADY_DISPLAY_ID:
+            command.append("--disable-gpu" if role == "secondary" else "--disable-gpu-rasterization")
     else:
         command[1:1] = ["--kiosk", "--start-fullscreen", "--start-maximized"]
         # App mode removes Chromium's tab and address bars. Keep the kiosk and
@@ -1725,7 +1789,7 @@ def supervise():
                         secondary_waiting = False
                         print("Baiamonte second display connection restored; reloaded automatically", flush=True)
                     elif secondary_waiting:
-                        boot_status(DEBUG_PORT + 1, "Dashboard unavailable · Retrying automatically")
+                        boot_status(DEBUG_PORT + 1, "Dashboard unavailable · Retrying automatically", secondary_url)
                     secondary_was_unreachable = not reachable
                     next_secondary_retry = now + (PAGE_RETRY_SECONDS if secondary_was_unreachable else PAGE_HEALTH_SECONDS)
                 if now >= next_transient_error_check:
